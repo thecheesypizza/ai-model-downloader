@@ -17,7 +17,7 @@
 
 Models get deleted, locked behind sign-ins, or quietly replaced. This program helps you keep your own copy.
 
-Tick what you want, press **Download selected**, and walk away. It queues, pauses, resumes, checks every file against its published checksum, and carries on after a crash, a power cut or a lost connection.
+Tick what you want, press **Download selected**, and walk away. It queues, pauses, resumes, checks files against the checksums their makers publish, and carries on after a crash, a power cut or a lost connection.
 
 <p align="center"><img src="docs/images/demo.gif" alt="Ticking three models, opening the download manager, estimating speeds, sorting the queue by size and opening the separate files of a model" width="800"></p>
 
@@ -51,6 +51,7 @@ Stuck? The [installation guide](docs/INSTALL.md) covers Windows warnings, Linux,
 ## 📚 What is in the list
 
 ```mermaid
+%%{init: {'theme':'base','themeVariables':{'pie1':'#4c8dff','pie2':'#4ade80','pie3':'#ffc83d','pieStrokeColor':'#3a4660','pieOuterStrokeColor':'#3a4660','pieOpacity':'0.9','pieTitleTextColor':'#7f8aa0','pieLegendTextColor':'#7f8aa0','pieSectionTextColor':'#151a23'}}}%%
 pie showData
     title 1,279 entries
     "Models" : 985
