@@ -1,0 +1,1075 @@
+# Run with:  Invoke-Pester .\Get-AIModels.Tests.ps1      (needs Pester 5; nothing is downloaded from the internet)
+
+BeforeAll {
+    . (Join-Path $PSScriptRoot 'Get-AIModels.ps1') -Engine
+    $script:CanReadKeys = $false
+    $Pwsh = Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })
+    function New-File([string]$Path, [long]$Size, [string]$Sha = '') {
+        [pscustomobject]@{ path = $Path; size = $Size; sha256 = $Sha; url = "https://huggingface.co/x/y/resolve/abc/$Path"; done = $false }
+    }
+}
+
+Describe 'the list' {
+    It 'has unique numbers' {
+        @($Models.No | Sort-Object -Unique).Count | Should -Be $Models.Count
+    }
+    It 'gives every entry a name and a well formed source' {
+        foreach ($m in $Models) {
+            $m.Name | Should -Not -BeNullOrEmpty
+            $m.Source | Should -Match '^((gh|zim|data):[\w.-]+/[\w.-]+|(web|file|dir):https://\S+|osx:books|[\w.-]+/[\w.-]+)$'
+        }
+    }
+    It 'gives every entry its own folder name' {
+        $folders = $Models | ForEach-Object { Get-SafeName $_.Name }
+        @($folders | Sort-Object -Unique).Count | Should -Be $Models.Count
+    }
+    It 'has the wider categories' {
+        $names = @($Models.Category | Select-Object -Unique)
+        foreach ($c in 'Embeddings and rerankers', 'Speech and music', 'Vision and video', 'Code and agents', 'Math, science and medical', '3D, safety and other', 'Roleplay and creative writing', 'Translation and multilingual', 'Robotics') { $names | Should -Contain $c }
+        $names | Where-Object { $_ -like 'Software*' } | Should -HaveCount 13
+        $names | Where-Object { $_ -like 'Knowledge*' } | Should -HaveCount 9
+    }
+    It 'keeps every category in one block' {
+        $seen = @(); $last = ''
+        foreach ($m in $Models) { if ($m.Category -ne $last) { $seen | Should -Not -Contain $m.Category; $seen += $m.Category; $last = $m.Category } }
+    }
+    It 'has the big 400 to 500 GB models' {
+        @($Models | Where-Object { $_.Category -notlike 'Software*' -and [double]$_.GB -ge 400 -and [double]$_.GB -lt 500 }).Count | Should -BeGreaterThan 3
+    }
+    It 'has files and a size for every download' {
+        foreach ($m in $Models | Where-Object { $_.Category -notlike 'Software*' }) {
+            $m.GB | Should -Match '^\d+(\.\d+)?$'
+            [double]$m.GB | Should -BeLessThan 1000
+            $m.Set | Should -BeIn 'Core', 'Extra', 'Small', 'Lic'
+        }
+    }
+    It 'includes <_>' -ForEach 'KoboldCpp', 'llmfit', 'aria2', 'HuggingFaceModelDownloader', 'par2cmdline-turbo', 'ModelScan', 'vLLM' {
+        $Models.Name | Should -Contain $_
+    }
+}
+
+Describe 'file names from the internet' {
+    It 'refuses <_>' -ForEach '..\x', 'a/../../x', '/etc/passwd', 'a.txt:hidden', "a`nheader=x", '_download.json', '_download.lock', '.hfd/x',
+        '_download.json.', '_download.json ', 'a/CON', 'NUL.txt', 'a/aux.bin', 'a<b', 'a|b', 'a?b', 'a*b', 'PROGRA~1', ' lead', 'C:\x', '\\server\share\x', "a`0b" {
+        { Assert-SafePath $_ } | Should -Throw
+    }
+    It 'accepts <_>' -ForEach 'model.safetensors', 'text_encoder/model-00001-of-00002.safetensors', 'config_download.json', '.hfdata' {
+        { Assert-SafePath $_ } | Should -Not -Throw
+    }
+}
+
+Describe 'typing numbers' {
+    It 'reads singles and ranges' {
+        (Expand-Numbers '1,5,9-11' $MaxNo) -join ',' | Should -Be '1,5,9,10,11'
+    }
+}
+
+Describe 'choosing files from a Hugging Face repo' {
+    BeforeAll {
+        Mock Invoke-Hf { [pscustomobject]@{ Content = '{"sha":"abc123"}' } }
+        Mock Get-HfTree {
+            foreach ($p in '.gitattributes', 'README.md', 'LICENSE', 'model.safetensors', 'onnx/model.onnx', 'config.json') {
+                [pscustomobject]@{ type = 'file'; path = $p; size = 10; lfs = $null }
+            }
+        }
+    }
+    It 'keeps the readme and licence, obeys include and exclude, and pins the revision' {
+        $plan = @(Get-HfPlan ([pscustomobject]@{ Source = 'a/b'; Files = '*.safetensors;*.json;!onnx/*' }))
+        $plan.path | Should -Be @('README.md', 'LICENSE', 'model.safetensors', 'config.json')
+        $plan[0].url | Should -BeLike 'https://huggingface.co/a/b/resolve/abc123/*'
+    }
+}
+
+Describe 'keeping the token on Hugging Face' {
+    BeforeAll { $script:Token = 'hf_test' }
+    AfterAll { $script:Token = $null }
+
+    It 'gives a link on another site without the token' {
+        Mock Invoke-WebRequest { [pscustomobject]@{ StatusCode = 302; Headers = @{ Location = @('https://cdn.example.com/f?sig=1') } } }
+        $r = Resolve-DirectUrl 'https://huggingface.co/a/b/resolve/x/f'
+        $r.Url | Should -Be 'https://cdn.example.com/f?sig=1'
+        $r.Auth | Should -BeFalse
+    }
+    It 'does not treat a look-alike host as Hugging Face' {
+        Mock Invoke-WebRequest { [pscustomobject]@{ StatusCode = 302; Headers = @{ Location = @('https://huggingface.co.example.com/f') } } }
+        (Resolve-DirectUrl 'https://huggingface.co/a/b/resolve/x/f').Auth | Should -BeFalse
+    }
+    It 'says it cannot be sure when the server answers with an error' {
+        Mock Invoke-WebRequest { [pscustomobject]@{ StatusCode = 401; Headers = @{} } }
+        Resolve-DirectUrl 'https://huggingface.co/a/b/resolve/x/f' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'pause' {
+    BeforeEach { $script:PauseHit = $false }
+    AfterAll { $script:PauseHit = $false }
+
+    It 'stays on once pressed' {
+        Mock Test-PauseKey { $true }
+        Test-Pause | Should -BeTrue
+        Mock Test-PauseKey { $false }
+        Test-Pause | Should -BeTrue
+    }
+    It 'cuts a wait short' {
+        Mock Test-PauseKey { $true }
+        $took = Measure-Command { Wait-OrPause 30 | Should -BeTrue }
+        $took.TotalSeconds | Should -BeLessThan 5
+    }
+    It 'stops a running program and its children' {
+        $script:calls = 0
+        Mock Test-PauseKey { (++$script:calls) -gt 10 }
+        $r = Invoke-Watched -Exe $Pwsh -Arguments @('-NoProfile', '-Command', 'Start-Sleep 60')
+        $r.Paused | Should -BeTrue
+    }
+    It 'passes back the exit code and output of a program that finishes' {
+        Mock Test-PauseKey { $false }
+        $lines = [System.Collections.Generic.List[string]]::new()
+        $r = Invoke-Watched -Exe $Pwsh -Arguments @('-NoProfile', '-Command', "'hello'; exit 3") `
+            -OnLine { param($line, $isError) $lines.Add($line) }
+        $r.Code | Should -Be 3
+        $r.Paused | Should -BeFalse
+        $lines | Should -Contain 'hello'
+    }
+}
+
+Describe 'one file' {
+    BeforeAll {
+        $good = 'hello world'
+        $sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes($good))).ToLower()
+    }
+    BeforeEach {
+        $script:PauseHit = $false
+        $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('n'))
+        $null = New-Item -ItemType Directory $folder
+        Mock Test-PauseKey { $false }
+        Mock Write-Host { }
+        Mock Write-Warning { }
+        Mock Invoke-Curl { [IO.File]::WriteAllText($Partial, 'hello world'); [pscustomobject]@{ Paused = $false; Ok = $true; Have = 11 } }
+        Mock Invoke-Aria { [IO.File]::WriteAllText($Partial, 'hello world'); [pscustomobject]@{ Paused = $false; Ok = $true; Have = 11 } }
+    }
+
+    It 'moves a good file into place' {
+        Get-OneFile (New-File 'a.bin' 11 $sha) $folder 0 11 '[1/1]' $null | Should -Be 'ok'
+        Join-Path $folder 'a.bin' | Should -Exist
+    }
+    It 'deletes a file whose checksum is wrong' {
+        Get-OneFile (New-File 'a.bin' 11 ('0' * 64)) $folder 0 11 '[1/1]' $null | Should -Be 'failed'
+        Join-Path $folder 'a.bin' | Should -Not -Exist
+        Join-Path $folder 'a.bin.partial' | Should -Not -Exist
+    }
+    It 'does not start anything when already paused' {
+        $script:PauseHit = $true
+        Get-OneFile (New-File 'a.bin' 11 $sha) $folder 0 11 '[1/1]' $null | Should -Be 'paused'
+        Should -Invoke Invoke-Curl -Times 0 -Exactly
+    }
+    It 'lets curl finish a file that curl started, even if aria2 is available' {
+        [IO.File]::WriteAllText((Join-Path $folder 'a.bin.partial'), 'hello')
+        Get-OneFile (New-File 'a.bin' 11 $sha) $folder 0 11 '[1/1]' 'aria2c' | Should -Be 'ok'
+        Should -Invoke Invoke-Curl -Times 1 -Exactly
+        Should -Invoke Invoke-Aria -Times 0 -Exactly
+    }
+    It 'starts again if aria2 left a gappy file with no notes' {
+        [IO.File]::WriteAllText((Join-Path $folder 'a.bin.partial'), 'xxxxxxxxxxx')
+        [IO.File]::WriteAllText((Join-Path $folder 'a.bin.partial.by-aria2'), 'aria2')
+        Mock Find-Tool { $null }
+        Get-OneFile (New-File 'a.bin' 11 $sha) $folder 0 11 '[1/1]' $null | Should -Be 'ok'
+        Should -Invoke Invoke-Curl -Times 1 -Exactly
+    }
+    It 'refuses a web page where a file was expected' {
+        Mock Invoke-Curl { [IO.File]::WriteAllText($Partial, '<!DOCTYPE html><html></html>'); [pscustomobject]@{ Paused = $false; Ok = $true; Have = 28 } }
+        Get-OneFile (New-File 'a.bin' 0) $folder 0 0 '[1/1]' $null | Should -Be 'failed'
+    }
+}
+
+Describe 'helper programs' {
+    BeforeAll {
+        function Get-Release([string]$Url, [string]$Digest) {
+            [pscustomobject]@{ tag_name = 'v1'; assets = @([pscustomobject]@{ name = 'hfdownloader_windows_amd64_v1.exe'; size = 3; digest = $Digest; browser_download_url = $Url }) }
+        }
+        $script:GoodUrl = "https://github.com/$($ToolSpecs['hfdownloader'].Repo)/releases/download/v1/hfdownloader_windows_amd64_v1.exe"
+    }
+    It 'does not install a download whose checksum is wrong' -Skip:(-not $IsWindows) {
+        Mock Invoke-RestMethod { Get-Release $script:GoodUrl ('sha256:' + ('0' * 64)) }
+        Mock Invoke-WebRequest { [IO.File]::WriteAllText($OutFile, 'abc') }
+        Mock Read-Host { 'y' }
+        $ToolDir = Join-Path $TestDrive 'tools'
+        { Install-Tool 'hfdownloader' } | Should -Throw '*Checksum*'
+        Join-Path $ToolDir 'hfdownloader.exe' | Should -Not -Exist
+    }
+    It 'does not download from an address outside the project release page' -Skip:(-not $IsWindows) {
+        Mock Invoke-RestMethod { Get-Release 'https://evil.example/hfdownloader.exe' ('sha256:' + ('0' * 64)) }
+        Mock Invoke-WebRequest { throw 'must not be called' }
+        Mock Read-Host { 'y' }
+        { Install-Tool 'hfdownloader' } | Should -Throw '*Unexpected download address*'
+        Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+    }
+    It 'does not install a file that has no checksum unless told to' -Skip:(-not $IsWindows) {
+        Mock Invoke-RestMethod { Get-Release $script:GoodUrl '' }
+        Mock Invoke-WebRequest { [IO.File]::WriteAllText($OutFile, 'abc') }
+        Mock Read-Host { if ($Prompt -like 'Install it anyway*') { 'n' } else { 'y' } }
+        $ToolDir = Join-Path $TestDrive 'tools2'
+        { Install-Tool 'hfdownloader' } | Should -Throw '*No checksum*'
+    }
+}
+
+Describe 'safety against tampered or hostile input' {
+    BeforeEach {
+        $script:Root = Join-Path $TestDrive 'models'
+        $folder = Join-Path $script:Root 'm1'
+        $null = New-Item -ItemType Directory -Force $folder
+        $outside = Join-Path $TestDrive 'secret.txt'
+        [IO.File]::WriteAllText($outside, 'top secret')
+    }
+    It 'does not read files outside the folder when a record has been tampered with' {
+        $man = [pscustomobject]@{ name = 'm1'; status = 'complete'; downloaded = 0; updated = ''; files = @(
+            [pscustomobject]@{ path = '..\..\secret.txt'; size = 10; sha256 = ''; url = ''; done = $true },
+            [pscustomobject]@{ path = $outside; size = 10; sha256 = ''; url = ''; done = $true }) }
+        Save-Manifest (Join-Path $script:Root 'm1') $man
+        $d = @(Get-Downloads)
+        $d.Count | Should -Be 1
+        $d[0].Have | Should -Be 0
+        $model = [pscustomobject]@{ No = 1; Name = 'm1' }
+        $out = Test-Download $model 6>&1 | Out-String
+        $out | Should -Match 'BAD NAME'
+        $out | Should -Not -Match 'OK '
+    }
+    It 'sends the Hugging Face token only to Hugging Face' {
+        $script:Token = 'hf_secret_value'
+        Mock Invoke-WebRequest { $script:SeenHeaders = $Headers; [pscustomobject]@{ Content = '{}'; Headers = @{} } }
+        $script:SeenHeaders = $null
+        $null = Invoke-Hf 'https://evil.example/api'
+        $script:SeenHeaders.ContainsKey('Authorization') | Should -BeFalse
+        $null = Invoke-Hf "$HF/api/models/x/y"
+        $script:SeenHeaders['Authorization'] | Should -Be 'Bearer hf_secret_value'
+        $script:Token = $null
+    }
+    It 'never puts the token on a command line or follows a redirect to plain http' {
+        $script:Token = 'hf_secret_value'
+        $script:Seen = $null
+        Mock Invoke-Watched { $script:Seen = @{ Args = $Arguments; Stdin = $InputLines }; [pscustomobject]@{ Code = 0; Paused = $false; Tail = @() } }
+        $null = Invoke-Curl (New-File 'a.bin' 3) (Join-Path $TestDrive 'p.partial') 0 3 '[1/1]'
+        ($script:Seen.Args -join ' ') | Should -Not -Match 'hf_secret_value'
+        ($script:Seen.Args -join ' ') | Should -Match '--proto-redir =https'
+        $script:Seen.Stdin -join '' | Should -Match 'hf_secret_value'
+        $script:Token = $null
+    }
+    It 'hands aria2 no token when Hugging Face redirects elsewhere' {
+        $script:Token = 'hf_secret_value'
+        Mock Invoke-WebRequest { [pscustomobject]@{ StatusCode = 302; Headers = @{ Location = @('https://cdn.example.net/file?sig=1') } } }
+        $r = Resolve-DirectUrl "$HF/x/y/resolve/main/a.bin"
+        $r.Auth | Should -BeFalse
+        $r.Url | Should -Be 'https://cdn.example.net/file?sig=1'
+        $script:Token = $null
+    }
+    It 'accepts only https links for web downloads' {
+        Mock Read-Host { 'http://example.com/a.zip' }
+        Mock Start-Process { }
+        { Get-WebPlan 'https://example.com/' } | Should -Throw '*https*'
+    }
+}
+
+
+Describe 'download counts and sorting' {
+    It 'reads the built-in snapshot' {
+        $script:StatsDate | Should -Match '^\d{4}-\d{2}-\d{2}$'
+        ($Models | Where-Object { $_.Dl30 -ge 0 }).Count | Should -BeGreaterThan 200
+        ($Models | Where-Object { $_.Source -like 'gh:*' -and $_.Dl30 -ge 0 }) | Should -BeNullOrEmpty
+    }
+    It 'writes counts short' {
+        Format-Count 999 | Should -Be '999'
+        Format-Count 12500 | Should -Be '12.5K'
+        Format-Count 3400000 | Should -Be '3.4M'
+        Format-Count -1 | Should -Be ''
+    }
+    It 'reads <t> as <n>' -ForEach @(@{ t = '10k'; n = 10000 }, @{ t = '1.5M'; n = 1500000 }, @{ t = '2,000'; n = 2000 }, @{ t = 'abc'; n = 0 }) {
+        (ConvertTo-Number $t) | Should -Be $n
+    }
+    It 'sorts by downloads, most first, and puts rows with none last' {
+        $rows = @(Get-SortedModels $Models 'dl30' $false)
+        $rows.Count | Should -Be $Models.Count
+        $known = @($rows | Where-Object { $_.Dl30 -ge 0 })
+        for ($i = 1; $i -lt $known.Count; $i++) { $known[$i - 1].Dl30 | Should -BeGreaterOrEqual $known[$i].Dl30 }
+        $rows[-1].Dl30 | Should -Be -1
+    }
+    It 'reverses a sort' {
+        $up = @(Get-SortedModels $Models 'gb' $false | Where-Object { $_.GB -ne '-' })
+        $down = @(Get-SortedModels $Models 'gb' $true | Where-Object { $_.GB -ne '-' })
+        [double]$up[0].GB | Should -BeLessOrEqual ([double]$up[-1].GB)
+        [double]$down[0].GB | Should -BeGreaterOrEqual ([double]$down[-1].GB)
+    }
+    It 'sorts every column without error' {
+        foreach ($k in $SortKeys.Keys) { @(Get-SortedModels $Models $k $false).Count | Should -Be $Models.Count }
+    }
+    It 'marks uncensored models' {
+        ($Models | Where-Object { $_.Category -eq 'Abliterated' -and -not $_.Unc }) | Should -BeNullOrEmpty
+        ($Models | Where-Object { $_.Unc }).Count | Should -BeGreaterThan 20
+        ($Models | Where-Object { $_.Name -eq 'Qwen3 Embedding 4B' }).Unc | Should -BeFalse
+    }
+    It 'lists with filters in the menu' {
+        $out = (Show-Models 'unc min 1k sort dl30' 6>&1 | Out-String)
+        $out | Should -Match '30 days'
+        $out | Should -Not -Match 'Qwen3 Embedding'
+    }
+    It 'refuses an unknown sort column' {
+        (Show-Models 'sort nonsense' 6>&1 | Out-String) | Should -Match 'Sort by one of'
+    }
+}
+
+Describe 'my PC and fit' {
+    BeforeEach { $script:Hw = $null; $script:LimitMBps = 0.0 }
+    It 'detector returns the expected shape and never throws' {
+        $info = Get-HardwareInfo
+        $info.Keys | Should -Contain 'gpus'
+        $info.Keys | Should -Contain 'ramGB'
+        [double]$info.ramGB | Should -BeGreaterOrEqual 0
+        foreach ($g in $info.gpus) { $g.name | Should -Not -BeNullOrEmpty; [double]$g.vramGB | Should -BeGreaterOrEqual 0 }
+    }
+    It 'turns a detection into settings and rejects nonsense' {
+        $ok = ConvertTo-Hardware @{ best = @{ name = 'Test GPU'; vramGB = 24; source = 'x' }; ramGB = 64; detectedAt = 'now' }
+        $ok.vramGB | Should -Be 24
+        ConvertTo-Hardware @{ best = @{ name = 'Bad'; vramGB = 99999; source = 'x' }; ramGB = 64 } | Should -BeNullOrEmpty
+        ConvertTo-Hardware @{ best = $null; ramGB = 8 } | Should -BeNullOrEmpty
+    }
+    It 'sorts models into fits, needs RAM and too big' {
+        $script:Hw = @{ name = 'T'; vramGB = 24.0; ramGB = 64.0 }
+        Get-Fit ([pscustomobject]@{ GB = '16' }) | Should -Be 'gpu'
+        Get-Fit ([pscustomobject]@{ GB = '21' }) | Should -Be 'ram'     # 21 x 1.12 + 1.5 is over 24
+        Get-Fit ([pscustomobject]@{ GB = '60' }) | Should -Be 'ram'
+        Get-Fit ([pscustomobject]@{ GB = '400' }) | Should -Be 'big'
+        Get-Fit ([pscustomobject]@{ GB = '-' }) | Should -Be ''
+    }
+    It 'says nothing when the memory is unknown' {
+        Get-Fit ([pscustomobject]@{ GB = '5' }) | Should -Be ''
+        $script:Hw = @{ name = 'T'; vramGB = 0.0; ramGB = 8.0 }
+        Get-Fit ([pscustomobject]@{ GB = '5' }) | Should -Be ''
+    }
+    It 'accepts typed memory and refuses junk' {
+        $r = Set-HardwareByHand '12 32' 6>$null
+        $r | Should -BeTrue
+        $script:Hw.vramGB | Should -Be 12
+        (Set-HardwareByHand 'abc' 3>$null) | Should -BeFalse
+        (Set-HardwareByHand '1 2 3' 3>$null) | Should -BeFalse
+    }
+    It 'rates who made a model' {
+        Get-Trust ([pscustomobject]@{ Source = 'Qwen/Qwen3-8B'; Dl30 = 5 }) | Should -Be 'Official maker'
+        Get-Trust ([pscustomobject]@{ Source = 'unsloth/x-GGUF'; Dl30 = 5 }) | Should -Be 'Known quantiser'
+        Get-Trust ([pscustomobject]@{ Source = 'someone/model'; Dl30 = 250000 }) | Should -Be 'Popular'
+        Get-Trust ([pscustomobject]@{ Source = 'someone/model'; Dl30 = 10 }) | Should -Be 'Community, unvetted'
+        Get-Trust ([pscustomobject]@{ Source = 'gh:a/b'; Dl30 = -1 }) | Should -Be 'Project page'
+    }
+    It 'reads speed limits' {
+        Set-SpeedLimit '10' *>$null; $script:LimitMBps | Should -Be 10
+        (Get-RateArg 'k') | Should -Be '10240k'
+        Set-SpeedLimit 'off' *>$null; $script:LimitMBps | Should -Be 0
+        Set-SpeedLimit 'fast' 3>$null; $script:LimitMBps | Should -Be 0
+    }
+    It 'reads start times and rolls them to the future' {
+        $w = ConvertTo-StartTime '02:30'
+        $w | Should -BeGreaterThan (Get-Date)
+        $w.Minute | Should -Be 30
+        (ConvertTo-StartTime '11:45pm').Hour | Should -Be 23
+        ConvertTo-StartTime 'soon' | Should -BeNullOrEmpty
+    }
+    It 'filters the menu list to what fits' {
+        $script:Hw = @{ name = 'T'; vramGB = 8.0; ramGB = 16.0 }
+        $out = (Show-Models 'fit' 6>&1 | Out-String)
+        $out | Should -Match 'fits GPU'
+        $out | Should -Not -Match 'DeepSeek V4 Flash 0731 original'
+    }
+    It 'keeps the 500 GB models out of a small card' {
+        $script:Hw = @{ name = 'T'; vramGB = 24.0; ramGB = 64.0 }
+        $big = $Models | Where-Object { $_.Name -like 'Qwen3.5 397B-A17B original*' }
+        Get-Fit $big | Should -Be 'big'
+    }
+}
+
+Describe 'drives and free space' {
+    It 'detector lists drives with free and total space' {
+        $info = Get-HardwareInfo
+        $info.Keys | Should -Contain 'disks'
+        foreach ($d in $info.disks) { $d.name | Should -Not -BeNullOrEmpty; [double]$d.totalGB | Should -BeGreaterThan 0; [double]$d.freeGB | Should -BeLessOrEqual ([double]$d.totalGB) }
+    }
+    It 'flags a model bigger than the free space' {
+        $script:Root = [IO.Path]::GetTempPath()
+        $free = Get-FreeBytes $script:Root
+        $free | Should -Not -BeNullOrEmpty
+        Test-NoSpace ([pscustomobject]@{ GB = '5000000' }) | Should -BeTrue
+        Test-NoSpace ([pscustomobject]@{ GB = '0.001' }) | Should -BeFalse
+        Test-NoSpace ([pscustomobject]@{ GB = '-' }) | Should -BeFalse
+        Get-FitText ([pscustomobject]@{ GB = '5000000' }) | Should -Match 'no disk'
+    }
+    It 'filters the menu list to what fits the disk' {
+        $script:Root = [IO.Path]::GetTempPath()
+        $out = (Show-Models 'space' 6>&1 | Out-String)
+        $out | Should -Not -Match 'no disk'
+    }
+}
+
+Describe 'colour rating' {
+    BeforeAll {
+        function M([string]$gb) { [pscustomobject]@{ GB = $gb; Source = 'x/y' } }
+    }
+    BeforeEach { Mock Get-FreeBytes { [long]1e13 }; $script:MostFreeAt = [DateTime]::MinValue;
+        $script:Root = [IO.Path]::GetTempPath()
+        $script:SavedHw = $script:Hw
+        $script:Hw = @{ name = 'Test card'; vramGB = 24.0; ramGB = 64.0; source = 'typed' }
+    }
+    AfterEach { $script:Hw = $script:SavedHw }
+    It 'is green when it fits the graphics card' {
+        Get-Rating (M '8') | Should -Be 'green'
+        Get-Rating (M '19') | Should -Be 'green'
+    }
+    It 'is yellow when a smaller part sits in computer memory' {
+        Get-Rating (M '40') | Should -Be 'yellow'
+        Get-FitText (M '40') | Should -Be 'needs RAM'
+    }
+    It 'is red when most of it would sit in computer memory' {
+        Get-Rating (M '60') | Should -Be 'red'
+        Get-FitText (M '60') | Should -Be 'mostly RAM'
+        Get-FitText (M '60') -Long | Should -Match 'very slow'
+    }
+    It 'is red when it is too big for the graphics card and memory together' {
+        Get-Rating (M '397') | Should -Be 'red'
+        Get-FitText (M '397') | Should -Match '^too big'
+    }
+    It 'is red when there is no room on the drive, even if it fits the card' {
+        Get-Rating (M '5000000') | Should -Be 'red'
+        Get-RatingText (M '8') | Should -Not -Match 'free space'
+        $tiny = M '19'
+        Mock Get-FreeBytes { [long]1e9 }; $script:MostFreeAt = [DateTime]::MinValue
+        Get-Rating $tiny | Should -Be 'red'
+        Get-RatingText $tiny | Should -Match 'free space'
+    }
+    It 'does not rate programs, or anything before this PC has been read' {
+        Get-Rating (M '-') | Should -Be ''
+        $script:Hw = $null
+        Get-Rating (M '8') | Should -Be ''
+        $script:Hw = @{ name = 'x'; vramGB = 0.0; ramGB = 16.0 }
+        Get-Rating (M '8') | Should -Be ''
+        Get-RatingText (M '8') | Should -Be ''
+    }
+    It 'moves with the graphics card and the yellow limit' {
+        $script:Hw.vramGB = 80.0
+        Get-Rating (M '60') | Should -Be 'green'
+        $script:Hw.vramGB = 8.0; $script:Hw.ramGB = 8.0
+        Get-Rating (M '30') | Should -Be 'red'
+    }
+    It 'colours every row of the console list' {
+        $rows = @($Models | Where-Object { $_.Kind -eq 'model' })
+        $colours = @($rows | ForEach-Object { Get-Rating $_ } | Sort-Object -Unique)
+        $colours | Should -Contain 'green'
+        $colours | Should -Contain 'red'
+        foreach ($c in $colours) { $c | Should -BeIn @('green', 'yellow', 'red') }
+        $out = (Show-Models 'core' 6>&1 | Out-String)
+        $out | Should -Match 'Colours for this PC'
+    }
+    It 'has a colour for every theme' {
+        foreach ($t in $Themes.Values) { foreach ($k in 'Good', 'Warn', 'Bad') { $t.Keys | Should -Contain $k } }
+    }
+}
+
+Describe 'choosing files from a model repository' {
+    BeforeAll { function F([string]$Path, [double]$GB) { [pscustomobject]@{ path = $Path; size = [long]($GB * 1e9) } } }
+    It 'takes all parts of one version, plus the picture reader' {
+        $r = Select-ModelFiles @((F 'm-Q4_K_M-00001-of-00002.gguf' 10), (F 'm-Q4_K_M-00002-of-00002.gguf' 9), (F 'm-Q8_0.gguf' 30), (F 'mmproj-F16.gguf' 1))
+        $r.Files | Should -Be 'm-Q4_K_M-0*-of-*.gguf;mmproj-F16.gguf'
+        $r.Size | Should -Be 20e9
+    }
+    It 'never takes a helper file for the model' {
+        (Select-ModelFiles @((F 'mtp-m-Q4_0.gguf' 2), (F 'm-IQ3_S.gguf' 12))).Files | Should -Be 'm-IQ3_S.gguf'
+        Select-ModelFiles @((F 'mtp-m-Q4_0.gguf' 2)) | Should -BeNullOrEmpty
+    }
+    It 'refuses a version with a missing part, unless a shared table is in the repository' {
+        Select-ModelFiles @((F 'm-Q4_K_S-00001-of-00002.gguf' 20)) | Should -BeNullOrEmpty
+        (Select-ModelFiles @((F 'm-Q4_K_S-00001-of-00002.gguf' 20), (F 'ngram/m-ngram-Q8_0.gguf' 21))).Files | Should -Be 'm-Q4_K_S-0*-of-*.gguf;ngram/m-ngram-Q8_0.gguf'
+    }
+}
+
+Describe 'choosing program files' {
+    BeforeAll { function A([string[]]$Names) { $Names | ForEach-Object { [pscustomobject]@{ name = $_ } } } }
+    It 'prefers the 64-bit Windows installer' {
+        Select-WindowsFile (A @('App-arm64-setup.exe', 'App-x64.zip', 'App-x64-setup.exe', 'App.dmg', 'App-x64-setup.exe.sig')) | Should -Be 'App-x64-setup.exe'
+    }
+    It 'returns nothing without a Windows file' { Select-WindowsFile (A @('App.dmg', 'nightly-tag.txt')) | Should -BeNullOrEmpty }
+}
+
+Describe 'proxy' {
+    AfterEach { $null = Set-Proxy '' }
+    It 'accepts <_>' -ForEach 'http://1.2.3.4:8080', '1.2.3.4:8080', 'socks5://me:pw@host.example:1080' { Set-Proxy $_ | Should -BeTrue }
+    It 'refuses <_>' -ForEach 'ftp://a:1', 'http://host', 'http://a b:80', "http://a:80`nheader=x", 'http://a:99999', 'http://a"b:80' { Set-Proxy $_ | Should -BeFalse }
+    It 'gives curl the proxy on standard input, with names looked up by the proxy' {
+        Mock Invoke-Watched { $script:Seen = @{ Args = $Arguments; Stdin = $InputLines }; [pscustomobject]@{ Code = 0; Paused = $false; Tail = @() } }
+        $null = Set-Proxy 'socks5://me:secret@host.example:1080'
+        $null = Invoke-Curl (New-File 'a.bin' 3) (Join-Path $TestDrive 'p.partial') 0 3 '[1/1]'
+        $script:Seen.Stdin -join ' ' | Should -Match 'proxy = "socks5h://me:secret@host.example:1080"'
+        $script:Seen.Args -join ' ' | Should -Not -Match 'secret'
+    }
+    It 'does not let aria2 go around a SOCKS proxy' {
+        Mock Invoke-Watched { throw 'must not run' }
+        $null = Set-Proxy 'socks5://host.example:1080'
+        (Invoke-Aria (New-File 'a.bin' 3) (Join-Path $TestDrive 'q.partial') 0 3 '[1/1]' 'aria2c').Fatal | Should -Match 'SOCKS'
+    }
+    It 'waits when a password is missing' {
+        $null = Set-Proxy 'http://host.example:80'; $script:ProxyLogin = $true
+        Test-ProxyReady | Should -BeFalse
+    }
+}
+
+Describe 'community score' {
+    BeforeAll { function M([long]$Likes, [long]$All) { [pscustomobject]@{ Likes = $Likes; DlAll = $All; Source = 'a/b' } } }
+    It 'stays between 0 and 100 and rises with likes' {
+        Get-Score (M 0 0) | Should -Be 0
+        Get-Score (M 1000000 9000000000) | Should -Be 100
+        Get-Score (M 1000 100000) | Should -BeGreaterThan (Get-Score (M 10 100000))
+    }
+    It 'is unknown without likes' { Get-Score (M -1 5) | Should -BeNullOrEmpty }
+}
+
+Describe 'queue' {
+    BeforeEach {
+        $script:Items.Clear(); $script:Slots = @{}; $script:Going = $false; $script:Shared = New-Shared
+        $QueuePath = Join-Path $TestDrive 'queue.json'
+        Mock Set-Reopen { }
+        $names = @($Models[0..2].Name)
+        $null = Add-Downloads $names
+    }
+    It 'keeps the order and ignores doubles' { $null = Add-Downloads $names; $script:Items.Name | Should -Be $names }
+    It 'moves an item to the front' { Invoke-QueueAction 'top' $names[2]; $script:Items[0].Name | Should -Be $names[2] }
+    It 'pauses one item and leaves the others' { Invoke-QueueAction 'pause' $names[0]; $script:Items.State | Should -Be @('paused', 'waiting', 'waiting') }
+    It 'removes an item' { Invoke-QueueAction 'remove' $names[1]; $script:Items.Name | Should -Be @($names[0], $names[2]) }
+}
+
+Describe 'checksums' {
+    BeforeEach {
+        $script:Root = Join-Path $TestDrive 'sums'; $null = New-Item -ItemType Directory -Force $script:Root
+        $script:File = Join-Path $script:Root 'hello.txt'; [IO.File]::WriteAllText($script:File, 'hello')
+        $script:CheckRows = [System.Collections.Generic.List[object]]::new(); $script:CheckNote = ''
+        Mock Write-Status { }; Mock Test-Pause { $false }
+    }
+    It 'recognises <Text> as <Type>' -TestCases @(
+        @{ Text = 'MD5: 5D41402ABC4B2A76B9719D911017C592'; Type = 'MD5' }, @{ Text = ('a' * 40); Type = 'SHA1' }, @{ Text = 'sha256:' + ('b' * 64); Type = 'SHA256' }, @{ Text = ('c' * 128) + '  file.iso'; Type = 'SHA512' }
+    ) { (Read-Expected $Text).Type | Should -Be $Type }
+    It 'refuses text that is not a checksum' { Read-Expected 'hello' | Should -BeNullOrEmpty; Read-Expected ('a' * 33) | Should -BeNullOrEmpty }
+    It 'finds a match for <Type>' -TestCases @(
+        @{ Type = 'MD5'; Sum = '5d41402abc4b2a76b9719d911017c592' }, @{ Type = 'SHA1'; Sum = 'aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d' }, @{ Type = 'GIT'; Sum = 'b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0' }
+        @{ Type = 'SHA256'; Sum = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824' }
+    ) { Test-AnyFile $script:File $Sum $Type 'example.com' 6>$null; $script:CheckRows[0].state | Should -Be 'match'; $script:CheckRows[0].yours | Should -Be $Sum }
+    It 'says no match for a wrong checksum' { Test-AnyFile $script:File ('0' * 32) 'MD5' 'example.com' 3>$null 6>$null; $script:CheckRows[0].state | Should -Be 'bad' }
+    It 'does not pass a file without a checksum' { Test-AnyFile $script:File '' '' '' 6>$null; $script:CheckRows[0].state | Should -Be 'none' }
+}
+
+Describe 'PC detector' -Skip:$IsWindows {
+    BeforeEach { $script:MostFreeAt = [DateTime]::MinValue;
+        $script:SavedHw = $script:Hw; $script:SavedOS = $env:OS; $script:SavedPath = $env:PATH
+        $env:OS = 'Windows_NT'; $env:SystemRoot = '/none'; $env:ProgramFiles = '/none'
+        $script:Cards = @([pscustomobject]@{ Name = 'NVIDIA GeForce RTX 4090'; DriverVersion = '32.0.15.9000' }); $script:Smi = @('NVIDIA GeForce RTX 4090, 24564, 22900, 590.12, 4, 16')
+        $script:Ram = @(1, 2 | ForEach-Object { [pscustomobject]@{ Capacity = 32GB; SMBIOSMemoryType = 34; ConfiguredClockSpeed = 6000; Manufacturer = 'Test' } })
+        function global:Get-CimInstance {
+            param($ClassName, $Filter, $ErrorAction)
+            switch ($ClassName) {
+                'Win32_VideoController' { $script:Cards }
+                'Win32_Processor' { [pscustomobject]@{ Name = 'Test(R) Core(TM) i9-1  CPU @ 3.00GHz'; NumberOfCores = 16; NumberOfLogicalProcessors = 32; MaxClockSpeed = 3000; L3CacheSize = 36864 } }
+                'Win32_PnPEntity' { }
+                'Win32_PhysicalMemory' { $script:Ram }
+                'Win32_PhysicalMemoryArray' { [pscustomobject]@{ MemoryDevices = 4 } }
+                'Win32_OperatingSystem' { [pscustomobject]@{ FreePhysicalMemory = 40MB } }
+                'Win32_ComputerSystem' { [pscustomobject]@{ TotalPhysicalMemory = 32GB * $script:Ram.Count } }
+                'Win32_LogicalDisk' { [pscustomobject]@{ DeviceID = 'C:'; Size = 2000GB; FreeSpace = 500GB } }
+            }
+        }
+        function Set-Smi { $f = Join-Path $TestDrive 'nvidia-smi'; [IO.File]::WriteAllText($f, "#!/bin/sh`ncat <<X`n$($script:Smi -join "`n")`nX`n"); chmod +x $f; $env:PATH = "$TestDrive$([IO.Path]::PathSeparator)$script:SavedPath" }
+    }
+    AfterEach { $env:OS = $script:SavedOS; $env:PATH = $script:SavedPath; $script:Hw = $script:SavedHw; Remove-Item function:global:Get-CimInstance -ErrorAction SilentlyContinue }
+    It 'reads card, processor, memory and drives' {
+        Set-Smi; $script:Hw = ConvertTo-Hardware (Get-HardwareInfo); $t = (Get-PcReport | ForEach-Object lines) -join "`n"
+        $script:Hw.vramGB | Should -Be 24; $script:Hw.cpuOnly | Should -BeFalse; @($script:Hw.gpus).Count | Should -Be 1
+        $t | Should -Match 'RTX 4090'; $t | Should -Match 'Driver 590\.12, PCI Express 4 x16'; $t | Should -Match 'Test Core i9-1\n16 cores, 32 threads, 3\.0 GHz base, 36 MB L3'
+        $t | Should -Match '64 GB DDR5, 6000 MT/s'; $t | Should -Match 'Modules: 2 x 32 GB, 2 of 4 slots used'; $t | Should -Match '40 GB free when read'; $t | Should -Match 'C:  500 GB free of'
+    }
+    It 'leaves out display adapters that are no graphics card' {
+        $script:Cards = @($script:Cards[0], [pscustomobject]@{ Name = 'DisplayLink USB Device'; DriverVersion = '1' }); Set-Smi; @((Get-HardwareInfo).gpus).Count | Should -Be 1
+    }
+    It 'counts two equal cards as two' {
+        $script:Smi = @($script:Smi[0], $script:Smi[0]); $script:Cards = @($script:Cards[0], $script:Cards[0]); Set-Smi; $script:Hw = ConvertTo-Hardware (Get-HardwareInfo)
+        @($script:Hw.gpus).Count | Should -Be 2; $script:Hw.vramGB | Should -Be 24; ((Get-PcReport | ForEach-Object lines) -join "`n") | Should -Match '2 cards with 48 GB together'
+    }
+    It 'copes with a driver that does not know a value' { $script:Smi = @('NVIDIA GeForce RTX 3060, 12288, [N/A], 550.1, [N/A], [N/A]'); Set-Smi; $i = Get-HardwareInfo; $i.best.vramGB | Should -Be 12; $i.best.pcie | Should -BeNullOrEmpty }
+    It 'rates for the processor when there is no graphics card' {
+        $script:Cards = @(); $script:Ram = @($script:Ram[0]); $script:Hw = ConvertTo-Hardware (Get-HardwareInfo)
+        $script:Hw.cpuOnly | Should -BeTrue; Mock Get-FreeBytes { [long]1e13 }
+        Get-Rating ([pscustomobject]@{ GB = '5' }) | Should -Be 'yellow'; Get-Rating ([pscustomobject]@{ GB = '60' }) | Should -Be 'red'; Get-Fit ([pscustomobject]@{ GB = '5' }) | Should -Be 'ram'
+        ((Get-PcReport | ForEach-Object lines) -join "`n") | Should -Match 'only one memory module'
+    }
+    It 'does not take graphics built into the processor for a graphics card' {
+        $r = ConvertTo-Hardware @{ best = @{ name = 'AMD Radeon(TM) Graphics'; vramGB = 4; vendor = 'AMD'; source = 'registry' }; cpu = @{ name = 'AMD Ryzen 5 5600GT with Radeon Graphics' }; ramGB = 32 }
+        $r.cpuOnly | Should -BeTrue
+        (ConvertTo-Hardware @{ best = @{ name = 'AMD Radeon RX 7900 XTX'; vramGB = 24; vendor = 'AMD' }; cpu = @{ name = 'x' }; ramGB = 32 }).cpuOnly | Should -BeFalse
+    }
+    It 'keeps what it read after saving, loading and typing the memory by hand' {
+        Set-Smi; $script:Hw = ConvertTo-Hardware (Get-HardwareInfo); $HwPath = Join-Path $TestDrive 'hw.json'; Save-Hardware; Read-Hardware; $script:Hw.cpu.cores | Should -Be 16; $script:Hw.ram.type | Should -Be 'DDR5'
+        Set-HardwareByHand '16 32' | Should -BeTrue; $script:Hw.vramGB | Should -Be 16; $script:Hw.cpu.cores | Should -Be 16; Test-HwStale | Should -BeFalse
+    }
+}
+
+Describe 'live meters' {
+    AfterEach { $script:Meter = $null }
+    It 'shows only what is known' {
+        $script:Meter = @{ at = [DateTime]::UtcNow; cpu = 12; ramUsed = 8.0; ramTotal = 32.0; gpu = $null; vramUsed = $null; vramTotal = 0 }
+        (Get-MeterView).id | Should -Be @('cpu', 'ram'); (Get-MeterView)[1].percent | Should -Be 25
+        $script:Meter.gpu = 91; $script:Meter.temp = 70; $script:Meter.vramUsed = 6.0; $script:Meter.vramTotal = 24.0
+        (Get-MeterView).id | Should -Be @('gpu', 'vram', 'cpu', 'ram'); (Get-MeterView)[0].text | Should -Match '^91%, 70 .C$'
+    }
+    It 'hides values that are too old' { $script:Meter = @{ at = [DateTime]::UtcNow.AddMinutes(-1); cpu = 12; ramTotal = 0 }; Get-MeterView | Should -BeNullOrEmpty }
+}
+
+Describe 'what the test on the real PC showed' {
+    AfterEach { $script:Hw = $null }
+    It 'counts the built-in memory, not what Windows leaves over' {
+        $script:Hw = @{ ramGB = 15.4; ram = @{ sizes = @(8, 8) }; source = 'registry' }; Get-RamSize | Should -Be 16
+        $script:Hw.source = 'typed'; Get-RamSize | Should -Be 15.4
+        $script:Hw = @{ ramGB = 31.9 }; Get-RamSize | Should -Be 31.9
+    }
+}
+
+Describe 'refreshing the list' {
+    BeforeEach {
+        $script:SavedModels = $script:Models; $FoundPath = Join-Path $TestDrive 'found.json'; $RefreshPath = Join-Path $TestDrive 'refresh.json'; $RefreshLock = Join-Path $TestDrive 'refresh.lock'; $TrendPath = Join-Path $TestDrive 'trend.json'
+        foreach ($f in $FoundPath, $RefreshPath) { if (Test-Path $f) { Remove-Item $f } }
+        Mock Write-Status { }; Mock Test-Pause { $false }; Mock Reset-Pause { }
+        $script:Rules = $FindRules; $FindRules = @(@{ Cat = 'Robotics'; Ask = 'pipeline_tag=robotics'; Dl = 100; Likes = 10; Use = 'Robot control' })
+        $hit = { param($Id, $Dl = 500, $Likes = 50, $Tags = @()) [pscustomobject]@{ id = $Id; downloads = $Dl; downloadsAllTime = 900; likes = $Likes; createdAt = '2026-12-01'; tags = $Tags; pipeline_tag = 'robotics'; gated = $false } }
+        $script:Hits = @((& $hit 'a/good'), (& $hit 'a/unknown' 5), (& $hit 'a/unloved' 500 1), (& $hit 'a/addon' 500 50 @('base_model:adapter:x')), (& $hit 'a/copy' 500 50 @('base_model:quantized:x')), (& $hit 'a/nsfw-thing'), (& $hit $Models[0].Source))
+        Mock Invoke-RestMethod { if ($Uri -match 'blobs') { [pscustomobject]@{ siblings = @([pscustomobject]@{ rfilename = 'model.safetensors'; size = 2e9 }); cardData = [pscustomobject]@{ license = 'mit' } } } else { $script:Hits } }
+    }
+    AfterEach { $script:Models = $script:SavedModels; foreach ($n in @($ByNo.Keys | Where-Object { $_ -ge 20000 })) { $ByNo.Remove($n) } }
+    It 'adds only models that are popular, whole and new' {
+        Find-NewModels 6>$null
+        $f = @($script:Models | Where-Object { $_.No -ge 20000 }); $f.Source | Should -Be 'a/good'; $f[0].Category | Should -Be 'Robotics'; $f[0].GB | Should -Be '2.0'; $ByNo[20001].Name | Should -Be 'good'
+    }
+    It 'adds nothing twice and keeps the numbers' { Find-NewModels 6>$null; Find-NewModels 6>$null; @($script:Models | Where-Object { $_.No -ge 20000 }).No | Should -Be 20001 }
+    It 'refuses a damaged entry' { Write-Safely $FoundPath '{"models":[{"No":20001,"Name":"x","GB":"1.0","Source":"a/b","Files":"../x","Category":"Robotics"},{"No":7,"Name":"y","GB":"1.0","Source":"a/c","Files":"","Category":"Robotics"}]}'; Import-Found; @($script:Models | Where-Object { $_.No -ge 20000 }).Count | Should -Be 0 }
+    It 'knows when it is time' {
+        $script:RefreshHours = 12; Mock Test-ProxyReady { $true }; Test-RefreshDue | Should -BeTrue
+        Write-Safely $RefreshPath (@{ at = [DateTime]::UtcNow.AddHours(-5).ToString('o'); added = 1 } | ConvertTo-Json); Test-RefreshDue | Should -BeFalse
+        Write-Safely $RefreshPath (@{ at = [DateTime]::UtcNow.AddHours(-12).ToString('o'); added = 1 } | ConvertTo-Json); Test-RefreshDue | Should -BeTrue
+        $script:RefreshHours = 0; Test-RefreshDue | Should -BeFalse; $script:RefreshHours = 12
+    }
+    It 'reads the time of the last refresh right in every time zone' {
+        $at = [DateTime]::UtcNow.AddHours(-3); Write-Safely $RefreshPath (@{ at = $at.ToString('o'); added = 0 } | ConvertTo-Json)
+        [math]::Abs(((Get-LastRefresh) - $at).TotalSeconds) | Should -BeLessThan 1
+    }
+    It 'does not run twice at the same time' {
+        $lock = [IO.FileStream]::new($RefreshLock, 'OpenOrCreate', 'ReadWrite', 'None'); Mock Find-NewModels { throw 'should not run' }
+        try { Update-Everything 6>$null } finally { $lock.Dispose() }; Should -Invoke Find-NewModels -Times 0
+    }
+    It 'lists adult language models, but no adult picture makers and never minors or fakes' {
+        Test-Listed ([pscustomobject]@{ id = 'a/story-nsfw-12b'; tags = @(); pipeline_tag = 'text-generation' }) | Should -BeTrue
+        Test-Listed ([pscustomobject]@{ id = 'a/nsfw-image'; tags = @(); pipeline_tag = 'text-to-image' }) | Should -BeFalse
+        foreach ($id in 'a/undress-it', 'a/loli-12b', 'a/deepfake-x') { Test-Listed ([pscustomobject]@{ id = $id; tags = @(); pipeline_tag = 'text-generation' }) | Should -BeFalse }
+    }
+}
+
+Describe 'comparing with the sources' {
+    BeforeEach {
+        $script:SavedModels = $script:Models; $WatchPath = Join-Path $TestDrive 'watch.json'; $script:Root = Join-Path $TestDrive 'dl'; $null = New-Item -ItemType Directory $script:Root -Force
+        Get-ChildItem $script:Root | Remove-Item -Recurse; if (Test-Path $WatchPath) { Remove-Item $WatchPath }
+        $Models = $script:Models = @(foreach ($n in 1..60) { [pscustomobject]@{ No = $n; Name = "m$n"; Source = "o/m$n"; Files = ''; Warn = ''; Use = 'x'; License = 'mit'; Released = '' } })
+        Mock Write-Status { }; Mock Test-Pause { $false }; Mock Get-DeadLinks { }; Mock Write-Warning { }
+        $script:A = 'a' * 40; $script:B = 'b' * 40; $script:Code = 404; $script:Now = @{ 'w.safetensors' = 'new' }
+        $script:RepoFacts = @{}; foreach ($m in $script:Models) { $script:RepoFacts[$m.Source] = @{ Sha = $script:A; Gated = $false; Disabled = $false; Moved = '' } }; $script:RepoMissing = @()
+        Mock Get-HfAnswer { @{ Code = $script:Code } }
+        Mock Get-FileSums { if ($Rev -eq $script:A) { @{ 'w.safetensors' = 'old' } } else { $script:Now } }
+        Update-Watch 6>$null
+    }
+    AfterEach { $script:Models = $script:SavedModels; $script:Watch = @{} }
+    It 'notes nothing the first time' { $script:Watch.Count | Should -Be 0 }
+    It 'notes a deleted repository, and forgets it when it is back' {
+        $script:RepoFacts.Remove('o/m1'); $script:RepoMissing = @('o/m1'); Update-Watch 6>$null; $script:Watch['o/m1'].state | Should -Be 'gone'
+        $script:RepoMissing = @(); $script:RepoFacts['o/m1'] = @{ Sha = $script:A; Gated = $false; Disabled = $false; Moved = '' }; Update-Watch 6>$null; $script:Watch.Count | Should -Be 0
+    }
+    It 'does not believe it when the second question is answered' { $script:Code = 200; $script:RepoMissing = @('o/m1'); Update-Watch 6>$null; $script:Watch.Count | Should -Be 0 }
+    It 'does not believe that half the list is gone' { $script:RepoMissing = @(1..30 | ForEach-Object { "o/m$_" }); Update-Watch 6>$null; $script:Watch.Count | Should -Be 0 }
+    It 'notes a new sign-in, not an old one' {
+        $script:RepoFacts['o/m2'].Gated = $true; Update-Watch 6>$null; $script:Watch['o/m2'].state | Should -Be 'locked'; Update-Watch 6>$null; $script:Watch['o/m2'].state | Should -Be 'locked'
+    }
+    It 'notes replaced files, but not a new page text' {
+        $script:RepoFacts['o/m3'].Sha = $script:B; Update-Watch 6>$null; $script:Watch['o/m3'].state | Should -Be 'changed'; Update-Watch 6>$null; $script:Watch['o/m3'].state | Should -Be 'changed'
+        $script:Now = @{ 'w.safetensors' = 'old'; 'extra.bin' = 'x' }; $script:RepoFacts['o/m4'].Sha = $script:B; Update-Watch 6>$null; $script:Watch['o/m4'] | Should -BeNullOrEmpty
+    }
+    It 'notes a new address' { $script:RepoFacts['o/m5'].Moved = 'p/m5'; Update-Watch 6>$null; $script:Watch['o/m5'].state | Should -Be 'moved' }
+}
+
+Describe 'the papers of a download' {
+    BeforeEach {
+        $script:Root = Join-Path $TestDrive 'ab'; $folder = Join-Path $script:Root 'thing'; if (Test-Path $folder) { Remove-Item $folder -Recurse }; $null = New-Item -ItemType Directory $folder -Force
+        [IO.File]::WriteAllText((Join-Path $folder 'a.txt'), 'hello'); Mock Write-Status { }; Mock Test-Pause { $false }
+        $script:M1 = [pscustomobject]@{ No = 1; Name = 'thing'; Use = 'Test'; License = 'mit'; Source = 'o/thing'; Released = '' }
+        $man = [pscustomobject]@{ name = 'thing'; source = 'o/thing'; status = 'complete'; updated = ''; rev = 'c' * 40; files = @([pscustomobject]@{ path = 'a.txt'; size = 5; sha256 = ''; url = 'https://x/a.txt'; done = $true }) }; Save-Manifest $folder $man
+        $script:Up = $true
+        Mock Invoke-Hf { if (-not $script:Up) { throw 'gone' }; [pscustomobject]@{ Content = '{"author":"o","createdAt":"2024-05-06T00:00:00Z","cardData":{"license":"mit"},"siblings":[{"rfilename":"a.txt"}]}' } }
+        Mock Get-PageText { if (-not $script:Up) { '' } elseif ($Url -match 'spdx') { 'MIT License text' } else { '# The page' } }
+    }
+    It 'saves page, licence, version and sums' {
+        Save-About $script:M1 $folder | Should -BeTrue; $p = Join-Path $folder '_about'
+        Get-Content (Join-Path $p 'DESCRIPTION.md') | Should -Be '# The page'; Get-Content (Join-Path $p 'LICENSE.txt') | Should -Be 'MIT License text'
+        Get-Content (Join-Path $p 'SHA256SUMS.txt') | Should -Be '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  a.txt'
+        $about = Get-Content (Join-Path $p 'ABOUT.txt') -Raw; $about | Should -Match ('c' * 40); $about | Should -Match '2024-05-06'
+    }
+    It 'keeps the saved page when the source is gone' { $null = Save-About $script:M1 $folder; $script:Up = $false; Save-About $script:M1 $folder | Should -BeTrue; Get-Content (Join-Path $folder '_about/DESCRIPTION.md') | Should -Be '# The page' }
+    It 'does nothing for an unfinished download' { $man = Read-Manifest $folder; $man.status = 'paused'; Save-Manifest $folder $man; Save-About $script:M1 $folder | Should -BeFalse }
+}
+
+Describe 'the wider search' {
+    It 'keeps adult picture, video and voice makers out, marked by name or by tag' {
+        foreach ($tag in 'not-for-all-audiences', 'nsfw') { foreach ($kind in 'text-to-image', 'image-to-video', 'text-to-speech') { Test-Listed ([pscustomobject]@{ id = 'a/plain'; tags = @($tag); pipeline_tag = $kind }) | Should -BeFalse } }
+    }
+}
+
+Describe 'archive tools: settings' {
+    BeforeEach { $script:Opt = @{}; $script:Scenario = '' }
+    AfterEach { $script:Opt = @{}; $script:Scenario = '' }
+    It 'takes only values that are offered' {
+        Set-Opt 'planStyle' 'risk' | Should -BeTrue; Get-Opt 'planStyle' | Should -Be 'risk'; Set-Opt 'planStyle' 'rm -rf' | Should -BeFalse; Get-Opt 'planStyle' | Should -Be 'risk'
+        Set-Opt 'planSize' '1e99' | Should -BeFalse; Set-Opt 'nothing' '1' | Should -BeFalse; Set-Opt 'planEach' 'False' | Should -BeTrue; Get-Opt 'planEach' | Should -BeFalse
+    }
+    It 'has only valid values in every ready-made setup, and standard values that are offered' {
+        foreach ($s in $Scenarios) { foreach ($k in $s.set.Keys) { Set-Opt $k $s.set[$k] | Should -BeTrue -Because "$($s.id) $k" } }
+        foreach ($o in $OptionOf.Values) { if ($o.t -eq 'choice') { $o.of.Contains("$($o.def)") | Should -BeTrue -Because $o.k } }
+    }
+    It 'starts with everything off that acts by itself' { Get-Opt 'autoMode' | Should -Be 'off'; Get-Opt 'copyWhat' | Should -Be 'off'; Get-Opt 'healthDays' | Should -Be '0'; Get-Opt 'alertBy' | Should -Be 'off'; Get-Opt 'protectNew' | Should -Be 'off' }
+    It 'keeps the alerts when a setup is chosen' { $null = Set-Opt 'alertBy' 'ntfy'; $null = Set-Opt 'autoMode' 'go'; Use-Scenario 'hand' | Should -BeTrue; Get-Opt 'alertBy' | Should -Be 'ntfy'; Get-Opt 'autoMode' | Should -Be 'off' }
+    It 'knows the quiet hours' { $null = Set-Opt 'alertQuiet' '22-7'; Test-Quiet ([datetime]'2026-01-01 23:00') | Should -BeTrue; Test-Quiet ([datetime]'2026-01-01 06:59') | Should -BeTrue; Test-Quiet ([datetime]'2026-01-01 07:00') | Should -BeFalse }
+    It 'hides names in alerts when asked' { $null = Set-Opt 'alertNames' 'count'; Get-AlertText @(@{ What = 'finished'; Names = @('secret thing', 'b') }) | Should -Be '2 finished' }
+}
+
+Describe 'archive tools: planner' {
+    BeforeEach { $script:Opt = @{}; $script:HaveInfo = @{}; $script:Away = @{}; $script:Root = "$TestDrive"; Mock Get-FreeBytes { [long]5e12 } }
+    AfterEach { $script:Opt = @{}; $script:Plan = $null }
+    It 'never goes over the size, the item limit or the kind' {
+        foreach ($s in $Scenarios) {
+            $null = Use-Scenario $s.id; $null = Set-Opt 'planSize' 300; New-ArchivePlan
+            $script:Plan.gb | Should -BeLessOrEqual 300; $script:Plan.rows.Count | Should -BeGreaterThan 5; @($script:Plan.rows.no | Select-Object -Unique).Count | Should -Be $script:Plan.rows.Count
+            $picked = @($script:Plan.rows | ForEach-Object { $ByNo[[int]$_.no] })
+            if ((Get-Opt 'planKinds') -eq 'models') { @($picked | Where-Object Kind -ne 'model') | Should -HaveCount 0 -Because $s.id }
+            if (Get-Opt 'planMax') { @($picked | Where-Object { $_.GB -ne '-' -and [double]$_.GB -gt (Get-Opt 'planMax') }) | Should -HaveCount 0 }
+            if ((Get-Opt 'planVersion') -eq 'onlygguf') { @($picked | Where-Object { $_.Kind -eq 'model' -and -not (Test-Gguf $_) }) | Should -HaveCount 0 }
+        }
+    }
+    It 'leaves out what is here, on an unplugged drive, uncensored or gated when asked' {
+        $null = Set-Opt 'planSize' 500; $null = Set-Opt 'planUnc' 'no'; New-ArchivePlan; $a, $b = $script:Plan.rows[0, 1].name
+        @($script:Plan.rows | Where-Object { $ByNo[[int]$_.no].Unc }) | Should -HaveCount 0; @($script:Plan.rows | Where-Object { $ByNo[[int]$_.no].Warn -eq 'gated' }) | Should -HaveCount 0
+        $script:HaveInfo = @{ $a = 1 }; $script:Away = @{ $b = 'x' }; New-ArchivePlan; $script:Plan.rows.name | Should -Not -Contain $a; $script:Plan.rows.name | Should -Not -Contain $b
+    }
+}
+
+Describe 'archive tools: files' {
+    BeforeEach {
+        $script:Opt = @{ placeKeep = 0 }; $script:Places = @(); $script:Damaged.Clear(); $script:FetchAgain.Clear(); $script:Catalog = @{}
+        $base = Join-Path $TestDrive ([guid]::NewGuid().ToString('N')); $script:Root = Join-Path $base 'main'; $HealthPath = Join-Path $base 'h.json'; $CatalogPath = Join-Path $base 'c.json'
+        $folder = Join-Path $script:Root 'thing'; $null = New-Item -ItemType Directory $folder -Force
+        [IO.File]::WriteAllText((Join-Path $folder 'a.txt'), 'hello')
+        Save-Manifest $folder ([pscustomobject]@{ name = 'thing'; source = 'o/t'; status = 'complete'; updated = ''; engine = 'curl'; downloaded = 5; rev = ''; files = @([pscustomobject]@{ path = 'a.txt'; size = 5; sha256 = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824'; url = 'https://x/a'; done = $true }) })
+        Mock Save-Config { }; Mock Write-Status { }; Mock Test-Pause { $false }; Mock Write-Host { }; Mock Write-Warning { }; Mock Get-FreeBytes { [long]1e12 }
+        $script:T = [pscustomobject]@{ No = 1; Name = 'thing'; GB = '0.1' }; $script:F = Join-Path $folder 'a.txt'
+    }
+    AfterEach { $script:Opt = @{}; $script:Places = @() }
+    It 'copies, notices damage and mends it from the copy' {
+        $null = Add-Place (Join-Path $base 'copy') 'copy'; Copy-Download $script:T | Should -BeTrue; $c = Join-Path $base 'copy/thing/a.txt'; [IO.File]::ReadAllText($c) | Should -Be 'hello'
+        [IO.File]::WriteAllText($script:F, 'jello'); Test-Health @('thing'); [IO.File]::ReadAllText($script:F) | Should -Be 'hello'; $script:Damaged[0] | Should -Match 'other copy'
+        [IO.File]::WriteAllText($c, 'jello'); $script:Damaged.Clear(); Test-Health @('thing'); [IO.File]::ReadAllText($c) | Should -Be 'hello'
+    }
+    It 'lists what is still to do, one job at a time' { $null = Add-Place (Join-Path $base 'copy') 'copy'; $script:Opt.copyWhat = 'all'; $script:Slots = @{}; Update-HaveInfo; $u = @(Get-Upkeep); $u.Count | Should -Be 1; $u[0].Do | Should -Be 'copy'; $u[0].Name | Should -Be 'thing'; $null = Copy-Download $script:T; Update-HaveInfo; @(Get-Upkeep).Count | Should -Be 0; $script:Opt.healthDays = '30'; $script:Opt.healthWhen = 'any'; @(Get-Upkeep)[0].Do | Should -Be 'health' }
+    It 'never copies a damaged file over a good one' { $null = Add-Place (Join-Path $base 'copy') 'copy'; $null = Copy-Download $script:T; [IO.File]::WriteAllText($script:F, 'jello'); Copy-Download $script:T | Should -BeFalse; [IO.File]::ReadAllText((Join-Path $base 'copy/thing/a.txt')) | Should -Be 'hello' }
+    It 'only reports when told to' { $script:Opt.healthFix = 'report'; [IO.File]::WriteAllText($script:F, 'jello'); Test-Health @('thing'); [IO.File]::ReadAllText($script:F) | Should -Be 'jello'; (Read-Health)['main|thing'].state | Should -Be 'damaged' }
+    It 'fetches again only when allowed, and keeps the damaged file' {
+        [IO.File]::WriteAllText($script:F, 'jello'); Test-Health @('thing'); $script:FetchAgain.Count | Should -Be 0
+        $script:Opt.healthFix = 'all'; Test-Health @('thing'); $script:FetchAgain[0] | Should -Be 'thing'; [IO.File]::Exists("$($script:F).damaged") | Should -BeTrue; (Read-Manifest $folder).files[0].done | Should -BeFalse
+    }
+    It 'finds a download on another drive, and remembers it when unplugged' {
+        $null = Add-Place (Join-Path $base 'more') 'more'; [IO.Directory]::Move($folder, (Join-Path $base 'more/thing')); Get-ModelFolder 'thing' | Should -Be (Join-Path $base 'more/thing')
+        Update-HaveInfo; $script:HaveInfo.ContainsKey('thing') | Should -BeTrue
+        [IO.Directory]::Move((Join-Path $base 'more'), (Join-Path $base 'gone')); Update-HaveInfo; $script:HaveInfo.ContainsKey('thing') | Should -BeFalse; $script:Away['thing'] | Should -Not -BeNullOrEmpty
+        [IO.Directory]::Move((Join-Path $base 'gone'), (Join-Path $base 'more')); Update-HaveInfo; $script:HaveInfo.ContainsKey('thing') | Should -BeTrue; $script:Away.Count | Should -Be 0
+    }
+    It 'chooses the drive by the rule' {
+        $null = Add-Place (Join-Path $base 'more') 'more'; $more = Join-Path $base 'more'
+        Mock Get-FreeBytes { if ("$Path" -like '*more*') { [long]9e11 } else { [long]5e10 } }
+        Get-ModelFolder 'new' '30' | Should -Be (Join-Path $script:Root 'new'); $script:Opt.placeRule = 'free'; Get-ModelFolder 'new' '30' | Should -Be (Join-Path $more 'new')
+        $script:Opt.placeRule = 'fill'; Get-ModelFolder 'new' '30' | Should -Be (Join-Path $script:Root 'new'); Get-ModelFolder 'new' '90' | Should -Be (Join-Path $more 'new'); $script:Opt.placeRule = 'big'; Get-ModelFolder 'new' '5' | Should -Be (Join-Path $script:Root 'new'); Get-ModelFolder 'new' '25' | Should -Be (Join-Path $more 'new')
+    }
+}
+
+Describe 'archive tools: rules' {
+    BeforeEach {
+        $script:Opt = @{ placeKeep = 0; autoNew = $true; autoMode = 'go' }; $script:HaveInfo = @{}; $script:Away = @{}; $script:Root = "$TestDrive"; $AutoPath = Join-Path $TestDrive "$([guid]::NewGuid()).json"
+        $script:SavedModels = $script:Models; $script:Shared = New-Shared; $script:Shared.Token = ''
+        $new = { param($n, $gb, $unc = $false, $added = (Get-Date -Format 'yyyy-MM-dd')) [pscustomobject]@{ No = $n; Name = "n$n"; Source = "o/n$n"; GB = "$gb"; Kind = 'model'; Category = 'Chat'; Use = 'Chat'; Unc = $unc; Added = $added; Rank = 0; Warn = ''; License = 'mit'; Likes = 100; DlAll = 1000; Dl30 = 10; Files = ''; Released = '' } }
+        $Models = $script:Models = @((& $new 1 10), (& $new 2 40), (& $new 3 5 $true), (& $new 4 5 $false '2020-01-01'), (& $new 5 8))
+        Mock Get-FreeBytes { [long]1e12 }; Mock Add-Downloads { $script:Got = $Names; $Names.Count }; Mock Add-Alert { }; $script:Got = @()
+    }
+    AfterEach { $script:Models = $script:SavedModels; $script:Opt = @{} }
+    It 'takes new ones within the limits, once' { Invoke-AutoRules; $script:Got | Sort-Object | Should -Be @('n1', 'n3', 'n5'); $script:Got = @(); Invoke-AutoRules; $script:Got | Should -HaveCount 0 }
+    It 'keeps to the month' { $script:Opt.autoMonth = 14; Invoke-AutoRules; ($Models | Where-Object Name -in $script:Got | ForEach-Object { [double]$_.GB } | Measure-Object -Sum).Sum | Should -BeLessOrEqual 14 }
+    It 'leaves out uncensored when asked' { $script:Opt.autoUnc = 'no'; Invoke-AutoRules; $script:Got | Should -Not -Contain 'n3' }
+    It 'does nothing when off, and downloads nothing when it may only suggest' { $script:Opt.autoMode = 'off'; Invoke-AutoRules; $script:Got | Should -HaveCount 0; $script:Opt.autoMode = 'suggest'; Invoke-AutoRules; $script:Got | Should -HaveCount 0; (Read-Auto).picks.Count | Should -Be 3 }
+    It 'needs a token for locked ones' { $script:Opt.autoNew = $false; $script:Watch = @{ 'o/n1' = @{ state = 'locked' }; 'o/n5' = @{ state = 'changed' } }; try { Invoke-AutoRules; $script:Got | Should -Be @('n5') } finally { $script:Watch = @{} } }
+}
+
+Describe 'a folder on a web server' {
+    It 'takes the newest matching file and its checksum' {
+        Mock Invoke-WebRequest { if ("$Uri" -like '*SHA256SUMS') { [pscustomobject]@{ Content = ('a' * 64) + " *os-10.1-amd64.iso`n" } } elseif ("$Uri" -like '*/') { [pscustomobject]@{ Content = '<a href="os-9.9-amd64.iso">x</a><a href="os-10.1-amd64.iso">x</a><a href="os-10.2_rc1-amd64.iso">x</a><a href="os-10.1-arm.iso">x</a>' } } else { throw 'no' } }
+        Mock Get-WebFile { [pscustomobject]@{ path = $Name; size = 5; sha256 = ''; url = $Url; done = $false; rev = '' } }
+        $f = Get-DirPlan 'https://x.org/d/' 'os-*-amd64.iso;!*_rc*'; $f.path | Should -Be 'os-10.1-amd64.iso'; $f.url | Should -Be 'https://x.org/d/os-10.1-amd64.iso'; $f.sha256 | Should -Be ('a' * 64)
+        { Get-DirPlan 'http://x.org/d/' '*' } | Should -Throw
+    }
+}
+
+Describe 'where downloads go' {
+    BeforeEach {
+        $script:Opt = @{ placeKeep = 0 }; $script:Places = @(); $script:Catalog = @{}; $script:Slots = @{}; $script:Items.Clear(); $script:Packing = $null; $script:Shared = New-Shared; $script:LostRoot = ''; $script:OldTemps = @(); $script:Job = $null
+        $base = Join-Path $TestDrive ([guid]::NewGuid().ToString('N')); $script:Root = Join-Path $base 'main'; $script:Temp = Join-Path $base 'temp'; $CatalogPath = Join-Path $base 'c.json'
+        foreach ($f in $script:Root, $script:Temp) { $null = New-Item -ItemType Directory $f -Force }
+        Mock Save-Config { }; Mock Save-Queue { }; Mock Write-Status { }; Mock Test-Pause { $false }; Mock Write-Host { }; Mock Write-Warning { }; Mock Get-FreeBytes { [long]1e12 }
+        $script:T = [pscustomobject]@{ No = 1; Name = 'thing'; GB = '0.1' }
+        $put = { param($at, $status = 'complete') $d = Join-Path $at 'thing'; $null = New-Item -ItemType Directory $d -Force; [IO.File]::WriteAllText((Join-Path $d 'a.txt'), 'hello'); Save-Manifest $d ([pscustomobject]@{ name = 'thing'; source = 'o/t'; status = $status; updated = ''; engine = 'curl'; downloaded = 5; rev = ''; files = @([pscustomobject]@{ path = 'a.txt'; size = 5; sha256 = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824'; url = 'https://x/a'; done = $true }) }); $d }
+    }
+    AfterEach { $script:Opt = @{}; $script:Places = @(); $script:Temp = ''; $script:OldTemps = @(); $script:Items.Clear() }
+    It 'starts in the temporary folder and ends in the final one' {
+        Get-ModelFolder 'thing' '0.1' | Should -Be (Join-Path $script:Temp 'thing'); $d = & $put $script:Temp; (Get-Downloads).Status | Should -Be 'moving'
+        Complete-Place $script:T $d | Should -Be 'ok'; [IO.File]::ReadAllText((Join-Path $script:Root 'thing/a.txt')) | Should -Be 'hello'; [IO.Directory]::Exists($d) | Should -BeFalse; (Get-Downloads).Status | Should -Be 'complete'
+    }
+    It 'goes to the folder chosen for it' { $d = & $put $script:Temp; $to = Join-Path $base 'other'; Mock Read-Dest { $to }; Complete-Place $script:T $d | Should -Be 'ok'; [IO.File]::Exists((Join-Path $to 'thing/a.txt')) | Should -BeTrue }
+    It 'copies piece by piece when it cannot move in one step, and only then removes the old files' { $d = & $put $script:Temp; $to = Join-Path $script:Root 'thing'; $null = New-Item -ItemType Directory $to; Move-Tree $d $to 'thing' | Should -Be 'ok'; [IO.File]::ReadAllText((Join-Path $to 'a.txt')) | Should -Be 'hello'; [IO.Directory]::Exists($d) | Should -BeFalse }
+    It 'keeps the old files when stopped, when there is no room and when they are damaged' {
+        $d = & $put $script:Temp; $to = Join-Path $script:Root 'thing'; $null = New-Item -ItemType Directory $to
+        Mock Test-Pause { $true }; Move-Tree $d $to 'thing' | Should -Be 'stopped'; [IO.File]::Exists((Join-Path $d 'a.txt')) | Should -BeTrue
+        Mock Test-Pause { $false }; Mock Get-FreeBytes { [long]10 }; Move-Tree $d $to 'thing' | Should -Be 'full'; Mock Get-FreeBytes { [long]1e12 }
+        [IO.File]::WriteAllText((Join-Path $d 'a.txt'), 'jello'); Move-Tree $d $to 'thing' | Should -Be 'damaged'; [IO.File]::Exists((Join-Path $d 'a.txt')) | Should -BeTrue
+    }
+    It 'never overwrites a download that is there already' { $d = & $put $script:Temp; $null = & $put $script:Root; Move-Tree $d (Join-Path $script:Root 'thing') 'thing' | Should -Be 'exists'; [IO.Directory]::Exists($d) | Should -BeTrue }
+    It 'refuses folders that would get in each other''s way' {
+        { Set-Folders (Join-Path $base 't/in') (Join-Path $base 't') $true } | Should -Throw; { Set-Folders 'here' '' $true } | Should -Throw; { Set-Folders '' '' $true } | Should -Throw
+        $null = Add-Place (Join-Path $base 'copies') 'copy'; { Set-Folders (Join-Path $base 'copies') '' $true } | Should -Throw; { Resolve-DownloadRoot (Join-Path $base 'copies') } | Should -Throw; { Resolve-DownloadRoot $script:Temp } | Should -Throw
+    }
+    It 'keeps an old main folder and an old temporary folder that still hold something' {
+        $null = & $put $script:Root; $d = Join-Path $script:Temp 'half'; $null = New-Item -ItemType Directory $d; Copy-Item (Join-Path $script:Root 'thing/_download.json') $d; $old = $script:Root; $oldTemp = $script:Temp
+        $null = Set-Folders (Join-Path $base 'new') '' $false; Get-Roots | Should -Contain $old; $script:OldTemps | Should -Be $oldTemp; $script:AskFolders | Should -BeFalse; Find-ModelFolder 'thing' | Should -Be (Join-Path $old 'thing')
+        $null = Set-Folders $old '' $true; $script:Root | Should -Be $old; @(Get-Roots | Where-Object { $_ -eq $old }) | Should -HaveCount 1
+    }
+    It 'changes one download, and stops it only when its files have to move along' {
+        $script:Items.Add([pscustomobject]@{ Name = 'thing'; No = 1; GB = '0.1'; State = 'active'; Tries = 0; Drop = $false; Dest = '' }); $script:Slots = @{ thing = @{ Shared = New-Shared } }; $to = Join-Path $base 'other'
+        $d = & $put $script:Temp 'downloading'; $null = Set-ItemDest 'thing' $to; $script:Slots.thing.Shared.Dest | Should -Be $to; $script:Slots.thing.Shared.Pause | Should -BeFalse; $script:Places[0].path | Should -Be $to
+        [IO.Directory]::Move($d, (Join-Path $script:Root 'thing')); $null = Set-ItemDest 'thing' $to; $script:Slots.thing.Shared.Pause | Should -BeTrue
+        $script:Slots.thing.Shared.Moving = $true; { Set-ItemDest 'thing' $script:Root } | Should -Throw
+    }
+}
+
+Describe 'joining, checking and moving' {
+    BeforeEach { $script:s = New-Shared; $script:s.Done = 10; $script:s.Total = 10; $script:s.Files['a'] = @{ State = 'done' }; $script:Slots = @{} }
+    AfterEach { $script:Slots = @{}; $script:SlowDrives = @{} }
+    It 'knows when only this PC still has work with it' {
+        $script:s.Files['b'] = @{ State = 'joining' }; Get-Finishing $script:s | Should -Be 'Joining the pieces'
+        $script:s.Files['b'] = @{ State = 'checking' }; Get-Finishing $script:s | Should -Be 'Checking'
+        $script:s.Files['b'] = @{ State = 'active' }; Get-Finishing $script:s | Should -Be ''
+        $script:s.Files['b'] = @{ State = 'checking' }; $script:s.Done = 4; Get-Finishing $script:s | Should -Be ''
+        $script:s.Moving = $true; Get-Finishing $script:s | Should -Not -Be ''
+        Get-Finishing (New-Shared) | Should -Be ''
+    }
+    It 'gives the slot away, but never for more than two at once' {
+        $script:Slots = @{ a = @{ Shared = $script:s } }; Get-BusySlots | Should -Be 0
+        $script:Slots.b = @{ Shared = New-Shared }; Get-BusySlots | Should -Be 1
+        $script:Slots.c = @{ Shared = $script:s }; $script:Slots.d = @{ Shared = $script:s }; Get-BusySlots | Should -Be 2
+    }
+    It 'writes in place on a slow drive and when there is no room for a second copy' {
+        $f = @([pscustomobject]@{ size = 1GB; done = $false }); Mock Get-FreeBytes { [long]1e12 }; Mock Test-SlowDrive { $true }; Get-JoinProblem $TestDrive $f | Should -Match 'slow'
+        Mock Test-SlowDrive { $false }; Get-JoinProblem $TestDrive $f | Should -Be ''; Mock Get-FreeBytes { [long]1.5GB }; Get-JoinProblem $TestDrive $f | Should -Match 'room'
+        Mock Test-SlowDrive { $true }; Get-JoinProblem $TestDrive @([pscustomobject]@{ size = 1MB; done = $false }) | Should -Be ''
+    }
+}
+
+Describe 'ticking a whole category in the window' {
+    BeforeEach {
+        $script:Items.Clear(); $script:Away = @{}; $two = @($Models | Where-Object { $_.Kind -eq 'model' } | Group-Object Category | Where-Object Count -ge 4 | Select-Object -First 1).Group[0..3]
+        $script:cat = $two[0].Category; $script:Have = @{ $two[0].Name = 'complete' }; $script:Items.Add([pscustomobject]@{ Name = $two[1].Name; State = 'waiting' })
+        $script:Cards = @($two | ForEach-Object { [pscustomobject]@{ Tag = $_.No; Visibility = 'Visible'; IsChecked = $false } }); $script:Groups = @([pscustomobject]@{ Name = $cat; All = [pscustomobject]@{ IsChecked = $false } }); Mock Update-Count { Update-GroupBoxes }
+    }
+    AfterEach { $script:Items.Clear(); $script:Have = @{}; $script:Cards = $null; $script:Groups = $null }
+    It 'leaves out what is here or waiting, and takes everything off again' {
+        Set-GroupTicks $cat; ($Cards.IsChecked -join ' ') | Should -Be 'False False True True'; $Groups[0].All.IsChecked | Should -BeTrue
+        $Cards[2].IsChecked = $false; Update-GroupBoxes; $Groups[0].All.IsChecked | Should -Be $null
+        Set-GroupTicks $cat; Set-GroupTicks $cat; ($Cards.IsChecked -join ' ') | Should -Be 'False False False False'; $Groups[0].All.IsChecked | Should -BeFalse
+    }
+    It 'does not touch what a filter hides' { $Cards[3].Visibility = 'Collapsed'; Set-GroupTicks $cat; $Cards[3].IsChecked | Should -BeFalse; $Cards[2].IsChecked | Should -BeTrue }
+}
+
+Describe 'pausing everything except what is running' {
+    BeforeEach { Mock Save-Queue { }; Mock Set-Reopen { }; $script:Held.Clear(); $script:Items.Clear(); $script:Going = $true
+        foreach ($x in @('run', 'active'), @('mine', 'paused'), @('b', 'waiting'), @('c', 'waiting')) { $script:Items.Add([pscustomobject]@{ Name = $x[0]; State = $x[1]; Tries = 0; Drop = $false; Dest = '' }) }
+        $script:Slots = @{ run = @{ Shared = New-Shared } } }
+    AfterEach { $script:Held.Clear(); $script:Items.Clear(); $script:Slots = @{}; $script:Going = $false }
+    It 'holds the rest, leaves the running one alone, and lets only the rest go on again' {
+        Get-RestAction | Should -Be 'pauserest'; Invoke-QueueAction 'pauserest'
+        ($Items.State -join ' ') | Should -Be 'active paused paused paused'; $Slots.run.Shared.Pause | Should -BeFalse; $script:Going | Should -BeTrue
+        Get-RestAction | Should -Be 'playrest'; Invoke-QueueAction 'playrest'; ($Items.State -join ' ') | Should -Be 'active paused waiting waiting'
+    }
+    It 'can go on after the running one is finished' { Invoke-QueueAction 'pauserest'; $script:Items.RemoveAt(0); $script:Slots = @{}; $script:Going = $false; Get-RestAction | Should -Be 'playrest'; Invoke-QueueAction 'playrest'; $script:Going | Should -BeTrue }
+}
+
+Describe 'will it fit' {
+    BeforeEach {
+        $script:Items.Clear(); $script:Slots = @{}; $script:Places = @(); $script:Temp = ''; $script:OldTemps = @(); $script:HaveInfo = @{}; $script:MaxActive = 1; $script:Opt = @{ placeKeep = 0; placeRule = 'fill' }
+        $script:Root = '/main'; $script:room = @{ '/main' = 100GB; '/two' = 50GB; '/tmp1' = 10GB }
+        Mock Get-FreeBytes { [long]$script:room[$Path] }; Mock Get-DriveKey { $Path }
+        $script:q = { param($n, $gb, $dest = '') $script:Items.Add([pscustomobject]@{ Name = $n; GB = "$gb"; State = 'waiting'; Dest = $dest }) }
+    }
+    AfterEach { $script:Items.Clear(); $script:Opt = @{}; $script:Places = @(); $script:Temp = ''; $script:HaveInfo = @{}; $script:Slots = @{} }
+    It 'adds the ticked items to the queue and says how much is short' {
+        & $q 'a' 60; $r = Get-Room @([pscustomobject]@{ Name = 'b'; GB = '70' }, [pscustomobject]@{ Name = 'a'; GB = '60' }, [pscustomobject]@{ Name = 'x'; GB = '-' }); $d = $r.drives[0]
+        $d.queue | Should -Be 60e9; $d.ticked | Should -Be 70e9; $d.shortQueue | Should -Be 0; $d.short | Should -Be (130e9 - 100GB); $d.unknown | Should -Be 1; Get-RoomText $d $true | Should -Match 'NOT ENOUGH'; Get-RoomText $d $false | Should -Match 'has room'
+    }
+    It 'counts only what is left, and nothing for what is here already' {
+        & $q 'half' 60; & $q 'full' 60; $script:HaveInfo = @{ half = [pscustomobject]@{ Total = [long]60e9; Have = [long]50e9; Status = 'paused'; Packed = $false; Folder = '/main/half' }; full = [pscustomobject]@{ Total = [long]60e9; Have = [long]60e9; Status = 'complete'; Packed = $false; Folder = '/main/full' } }
+        (Get-Room @()).drives[0].queue | Should -Be 10e9
+    }
+    It 'names the waiting downloads that will not fit any more' { & $q 'a' 60; & $q 'b' 60; & $q 'c' 1; (Get-Room @()).over | Should -Be @('b', 'c') }
+    It 'uses the drive every download really goes to' {
+        $script:Places = @([pscustomobject]@{ path = '/two'; role = 'more'; online = $true }); & $q 'a' 60 '/two'; & $q 'b' 90; & $q 'c' 30
+        $r = Get-Room @(); $two = $r.drives | Where-Object drive -eq '/two'; $two.shortQueue | Should -BeGreaterThan 0; ($r.drives | Where-Object drive -eq '/main').queue | Should -BeIn @(90e9, 120e9)
+    }
+    It 'needs room for only the running ones in the folder for unfinished downloads' {
+        $t = Join-Path $TestDrive 'unfinished'; $null = New-Item -ItemType Directory $t -Force; $script:Temp = $t; $script:room[$t] = 10GB; & $q 'a' 8; & $q 'b' 9
+        $r = Get-Room @(); ($r.drives | Where-Object folder -eq $t).queue | Should -Be 9e9; ($r.drives | Where-Object drive -eq '/main').queue | Should -Be 17e9
+    }
+}
+
+Describe 'the queue after closing the app' {
+    BeforeEach { $script:oldQ = $QueuePath; $script:oldModels = $Models; $script:QueuePath = Join-Path $TestDrive "$([guid]::NewGuid().ToString('N')).json"; $QueuePath = $script:QueuePath; $script:Shared = New-Shared; $script:Items.Clear(); $script:Held.Clear(); $script:Slots = @{}; $script:StartAt = $null; $script:Queue = @(); $script:PackNames.Clear(); Mock Test-OtherCopy { $false }; Mock Get-Downloads { } }
+    AfterEach { $script:QueuePath = $script:oldQ; $script:Models = $script:oldModels; $script:Items.Clear(); $script:Held.Clear(); $script:StartAt = $null; $script:ResumeNext = $false; $ByNo.Remove(19999) }
+    It 'comes back with order, pauses, folders and what was held' {
+        $n = @($Models[0..2].Name); foreach ($x in $n[2], $n[0], $n[1]) { $null = Add-QueueItem $x }; $Items[1].State = 'paused'; $null = $Held.Add($n[0]); $Items[2].Dest = '/x'; $script:StartAt = (Get-Date).AddHours(3); $script:ResumeNext = $true
+        Save-Queue $false; $script:StartAt = $null; $script:ResumeNext = $false; Restore-Queue | Should -Be 'normal'
+        ($Items.Name -join '|') | Should -Be "$($n[2])|$($n[0])|$($n[1])"; $Items[1].State | Should -Be 'paused'; $Held.Contains($n[0]) | Should -BeTrue; $Items[2].Dest | Should -Be '/x'; $script:StartAt | Should -Not -BeNullOrEmpty; $script:ResumeNext | Should -BeTrue
+    }
+    It 'keeps a download that has left the list' {
+        $null = Add-QueueItem $Models[0].Name; $m = $Models[0].PSObject.Copy(); $m.Name = 'gone from the list'; $Items[0].Name = $m.Name; $Items[0].Model = $m; Save-Queue $false
+        $null = Restore-Queue; $Items | Should -HaveCount 1; $ByNo[$Items[0].No].Name | Should -Be 'gone from the list'
+    }
+    It 'takes nothing odd from the file' { ConvertTo-KeptModel ([pscustomobject]@{ Name = 'a'; Source = 'o/n'; Files = '../../x'; GB = '1' }) | Should -BeNullOrEmpty; ConvertTo-KeptModel ([pscustomobject]@{ Name = 'a'; Source = "o/n' x"; Files = ''; GB = '1' }) | Should -BeNullOrEmpty }
+}
+
+Describe 'the timetable' {
+    BeforeEach { Mock Save-Config { }; Mock Save-Queue { }; Mock Set-Reopen { }; $script:Shared = New-Shared; $script:Slots = @{}; $script:Items.Clear(); $script:Anyway = $null; $script:StartAt = $null; $script:EndAt = $null; $script:LimitMBps = 0.0; $script:Opt = @{} }
+    AfterEach { $script:Timetable = $null; $script:Anyway = $null; $script:NetAllow = $true; $script:NetLimit = 0.0; $script:StartAt = $null; $script:EndAt = $null; $script:LimitMBps = 0.0; $script:Items.Clear(); $script:Slots = @{} }
+    It 'runs past midnight and belongs to the day it starts' {
+        $script:Timetable = ConvertTo-Timetable @{ on = $true; outside = 'pause'; outsideLimit = 1; rows = @(@{ days = @(5); from = '23:00'; to = '07:00'; limit = 0 }) }
+        (Get-TimeState ([datetime]'2026-12-25 23:30')).Allow | Should -BeTrue; (Get-TimeState ([datetime]'2026-12-26 06:59')).Allow | Should -BeTrue
+        (Get-TimeState ([datetime]'2026-12-26 07:00')).Allow | Should -BeFalse; (Get-TimeState ([datetime]'2026-12-26 23:30')).Allow | Should -BeFalse
+        Get-NextChange ([datetime]'2026-12-25 23:30') | Should -Be ([datetime]'2026-12-26 07:00'); Get-NextChange ([datetime]'2026-12-26 12:00') | Should -Be ([datetime]'2027-01-01 23:00')
+    }
+    It 'takes the fastest of overlapping periods, whole days, and a slow rest of the week' {
+        $script:Timetable = ConvertTo-Timetable @{ on = $true; outside = 'slow'; outsideLimit = 2; rows = @(@{ days = 0, 6; from = '00:00'; to = '24:00'; limit = 5 }, @{ days = @(6); from = '10:00'; to = '12:00'; limit = 0 }) }
+        (Get-TimeState ([datetime]'2026-12-26 09:00')).Limit | Should -Be 5; (Get-TimeState ([datetime]'2026-12-26 11:00')).Limit | Should -Be 0; (Get-TimeState ([datetime]'2026-12-27 23:59')).Limit | Should -Be 5
+        $s = Get-TimeState ([datetime]'2026-12-28 09:00'); $s.Allow | Should -BeTrue; $s.Limit | Should -Be 2
+    }
+    It 'refuses what makes no sense' { { ConvertTo-Timetable @{ rows = @(@{ days = @(1); from = '25:00'; to = '07:00'; limit = 0 }) } } | Should -Throw; { ConvertTo-Timetable @{ rows = @(@{ days = @(); from = '23:00'; to = '07:00'; limit = 0 }) } } | Should -Throw; { ConvertTo-Timetable @{ on = $true; rows = @() } } | Should -Throw; { ConvertTo-Timetable @{ rows = @(@{ days = @(1); from = '1:00'; to = '2:00'; limit = 'fast' }) } } | Should -Throw }
+    It 'holds what is running, leaves a finishing one alone, and can be overruled' {
+        $a = New-Shared; $b = New-Shared; $b.Done = 5; $b.Total = 5; $b.Files['x'] = @{ State = 'checking' }; $script:Slots = @{ a = @{ Shared = $a }; b = @{ Shared = $b } }; $script:Items.Add([pscustomobject]@{ Name = 'a'; State = 'active' })
+        $d = [int](Get-Date).AddDays(3).DayOfWeek; $null = Set-Timetable @{ on = $true; outside = 'pause'; outsideLimit = 1; rows = @(@{ days = @($d); from = '10:00'; to = '11:00'; limit = 0 }) }
+        $script:NetAllow | Should -BeFalse; $a.Pause | Should -BeTrue; $b.Pause | Should -BeFalse; (Get-NetLines) -join ' ' | Should -Match 'On hold by the timetable until'
+        $null = Set-Anyway $true; $script:NetAllow | Should -BeTrue; $null = Set-Anyway $false; $script:NetAllow | Should -BeFalse
+    }
+    It 'stops everything at the time you set' { $script:EndAt = (Get-Date).AddSeconds(-1); $script:Going = $true; Update-Net -Now | Should -BeTrue; $script:Going | Should -BeFalse; $script:EndAt | Should -BeNullOrEmpty; { Set-Moment 'stop' '2020-01-01 10:00' } | Should -Throw; { Set-Moment 'start' 'soon' } | Should -Throw }
+    It 'reads limits the way people type them' { $null = Set-Limit '2,5'; $script:LimitMBps | Should -Be 2.5; { Set-Limit 'fast' } | Should -Throw; { Set-Limit 0.01 } | Should -Throw; $null = Set-Limit ''; $script:LimitMBps | Should -Be 0 }
+}
+
+Describe 'the network watch' {
+    BeforeAll { $null = Start-Gate; $script:g = [AiModelDownloader.Gate]; function Feed($n, $router, $net, $mine, $other = 0) { foreach ($i in 1..$n) { $g::Step($router, $net, $mine, $other) } } }
+    BeforeEach { $g::Limit = 0; $g::SetCalm($false, 'both', 40, 1000000, 0); $g::Forget() }
+    AfterAll { $g::SetCalm($false, 'both', 40, 1000000, 0); $g::Forget(); $g::Limit = 0 }
+    It 'does nothing while answers stay normal' { Feed 30 3 15 20e6; $g::Calm | Should -Be 0 }
+    It 'slows down when answers take too long, never below the floor, and recovers' {
+        Feed 30 3 15 20e6; Feed 4 3 150 20e6; $first = $g::Calm; $first | Should -BeGreaterThan 1e6; $first | Should -BeLessThan 20e6; $g::Why | Should -Match 'internet'
+        Feed 60 3 150 2e6; $g::Calm | Should -Be 1000000; Feed 12 3 15 1e6; $g::Calm | Should -BeGreaterThan 1000000; Feed 400 3 15 15e6; $g::Calm | Should -Be 0
+    }
+    It 'counts lost answers as busy, but not from something that never answers' { Feed 30 3 -1 20e6; $g::Calm | Should -Be 0; $g::Deaf | Should -BeFalse; Feed 4 -1 -1 20e6; $g::Calm | Should -BeGreaterThan 0; $g::Forget(); Feed 10 -1 -1 20e6; $g::Deaf | Should -BeTrue; $g::Calm | Should -Be 0 }
+    It 'makes room for other programs when asked to' { $g::SetCalm($false, 'both', 40, 1000000, 5000000); Feed 10 3 15 20e6 1e6; $g::Calm | Should -Be 0; Feed 10 3 15 20e6 9e6; $g::Calm | Should -BeGreaterThan 0; $g::Why | Should -Match 'other programs' }
+    It 'lets nobody through without the password' { $c = [System.Net.Sockets.TcpClient]::new('127.0.0.1', $g::Port); $s = $c.GetStream(); $b = [Text.Encoding]::ASCII.GetBytes("CONNECT example.com:443 HTTP/1.1`r`n`r`n"); $s.Write($b, 0, $b.Length); [IO.StreamReader]::new($s).ReadLine() | Should -Match '407'; $c.Dispose() }
+}
+
+Describe 'finding out why it is slow' {
+    BeforeEach { $script:facts = @{ Source = 15e6; Other = 20e6; Drive = 100e6; Rate = 14e6; Running = 'x'; Busy = ''; Held = $false; Cap = 0; Capped = $false; Settings = ''; Watch = '' } }
+    It 'finds nothing when all is well' { Get-SlowVerdict $facts | Should -Match 'Nothing holds it back' }
+    It 'names a setting, the drive, the source, the line or the engine' {
+        $facts.Capped = $true; $facts.Cap = 2e5; $facts.Settings = 'Slowed.'; Get-SlowVerdict $facts | Should -Match 'A setting'; $facts.Capped = $false; $facts.Cap = 0
+        $facts.Drive = 3e6; $facts.Busy = 'y (checking)'; Get-SlowVerdict $facts | Should -Match 'drive is the slowest.*y \(checking\)'; $facts.Drive = 100e6; $facts.Busy = ''
+        $facts.Source = 1e5; Get-SlowVerdict $facts | Should -Match 'Hugging Face is slow'; $facts.Other = 2e5; Get-SlowVerdict $facts | Should -Match 'internet connection is slow'; $facts.Source = -1; $facts.Other = -1; Get-SlowVerdict $facts | Should -Match 'could be reached'
+        $facts.Source = 15e6; $facts.Other = 20e6; $facts.Rate = 5e4; Get-SlowVerdict $facts | Should -Match 'another engine'; $facts.Held = $true; Get-SlowVerdict $facts | Should -Match 'on hold'
+    }
+    It 'gives up on a crawling connection twice, but not while a limit is on' { $script:SlowTry = 0; $script:GateOn = $false; $script:LimitMBps = 0.0; Get-SlowGuard | Should -Be 200000; $script:SlowTry = 2; Get-SlowGuard | Should -Be 1024; $script:SlowTry = 0; $script:LimitMBps = 0.1; Get-SlowGuard | Should -Be 1024; $script:LimitMBps = 0.0 }
+    It 'measures a drive and cleans up' { Measure-Drive $TestDrive 16 | Should -BeGreaterThan 0; @(Get-ChildItem $TestDrive -Filter '_speed-*') | Should -HaveCount 0 }
+}
+
+Describe 'slow downloads make room' {
+    BeforeEach {
+        $script:Shared = New-Shared; $script:Opt = @{}; $script:Going = $true; $script:SlowRow = 0; $script:SlowRest = [DateTime]::MinValue; $script:Items.Clear(); [AiModelDownloader.Gate]::Limit = 0
+        foreach ($x in 'a', 'b', 'c', 'd', 'e') { $script:Items.Add([pscustomobject]@{ Name = $x; State = 'waiting'; Tries = 0; Drop = $false; Dest = ''; GB = '5' }) }
+        $script:run = { param($n, $rate, $for = 61) $h = New-Shared; $h.Total = 5e9; $h.Done = 1e8; $h.Rate = $rate; $h.Files['f'] = @{ State = 'active' }; $script:Slots = @{ $n = @{ Shared = $h; SlowSince = [DateTime]::UtcNow.AddSeconds(-$for) } }; $h }
+    }
+    AfterEach { $script:Items.Clear(); $script:Slots = @{}; $script:Going = $false; $script:Opt = @{}; $script:SlowRest = [DateTime]::MinValue; [AiModelDownloader.Gate]::Limit = 0 }
+    It 'moves a slow one to the bottom and keeps a fast one' {
+        $h = & $run 'a' 5e4; Update-Slow -Now | Should -BeTrue; $h.Pause | Should -BeTrue; ($Items.Name -join '') | Should -Be 'bcdea'
+        $h = & $run 'b' 5e6; Update-Slow -Now | Should -BeFalse; $h.Pause | Should -BeFalse; $Slots.b.SlowSince | Should -BeNullOrEmpty
+        $h = & $run 'b' 5e4 30; Update-Slow -Now | Should -BeFalse
+    }
+    It 'stays when your own limit, a file being checked, or the last few megabytes are the reason, and when switched off' {
+        $h = & $run 'a' 5e4; [AiModelDownloader.Gate]::Limit = 500000; Update-Slow -Now | Should -BeFalse; [AiModelDownloader.Gate]::Limit = 0
+        $h = & $run 'a' 5e4; $b = New-Shared; $b.Total = 5; $b.Done = 5; $b.Files['f'] = @{ State = 'checking' }; $Slots['b'] = @{ Shared = $b }; Update-Slow -Now | Should -BeFalse
+        $h = & $run 'a' 5e4; $h.Done = 5e9 - 1e6; Update-Slow -Now | Should -BeFalse
+        $h = & $run 'a' 5e4; $script:Opt['slowMove'] = $false; Update-Slow -Now | Should -BeFalse
+    }
+    It 'does not go round in circles' {
+        foreach ($x in 'a', 'b', 'c') { $h = & $run $x 5e4; Update-Slow -Now | Should -BeTrue }
+        $h = & $run 'd' 5e4; Update-Slow -Now | Should -BeFalse; $h.Pause | Should -BeFalse; $script:SlowRest | Should -BeGreaterThan ([DateTime]::UtcNow)
+        $script:SlowRest = [DateTime]::MinValue; $script:SlowRow = 0; foreach ($i in $Items) { $i | Add-Member SlowAt ([DateTime]::UtcNow) -Force }; $h = & $run 'e' 5e4; Update-Slow -Now | Should -BeFalse
+    }
+}
+
+Describe 'estimates, sorting and separate files' {
+    BeforeEach {
+        $script:Shared = New-Shared; $script:Items.Clear(); $script:Slots = @{}; $script:HaveInfo = @{}; $script:Peek = @{}; $script:PeekDrive = 0.0; $script:LimitMBps = 0; $script:SizeDown = $false; $script:Peeker = $null; $script:PeekUrgent.Clear(); $script:PeekTodo.Clear(); $script:PeekAsked.Clear(); $script:PeekAll = 0
+        foreach ($x in @('a', '9'), @('b', '-'), @('c', '2'), @('d', '5')) { $script:Items.Add([pscustomobject]@{ Name = $x[0]; No = 0; GB = $x[1]; State = 'waiting'; Tries = 0; Drop = $false; Dest = ''; Model = [pscustomobject]@{ Name = $x[0]; Source = 'x/y'; Files = '' } }) }
+        $script:know = { param($n, $rate, $total = 0) $script:Peek[$n] = @{ At = 'Wed 10:00'; Files = @(@{ p = 'one.gguf'; s = 7 }, @{ p = 'two.gguf'; s = 5 }); Count = 2; Total = [long]$total; Rate = [double]$rate; Busy = $false; Error = '' } }
+        Mock Save-Queue { }; Mock Start-Peeker { }
+    }
+    AfterEach { $script:Items.Clear(); $script:Slots = @{}; $script:Peek = @{}; $script:PeekUrgent.Clear(); $script:PeekTodo.Clear(); $script:PeekAsked.Clear(); $script:PeekAll = 0; $script:LimitMBps = 0; $script:PeekDrive = 0.0 }
+    It 'sorts by size, turns round the second time, and keeps what runs on top' {
+        $script:Slots = @{ d = @{ Shared = New-Shared } }
+        Set-QueueOrder 'size' | Should -BeLike '*smallest*'; ($Items.Name -join '') | Should -Be 'dcab'
+        Set-QueueOrder 'size' | Should -BeLike '*largest*'; ($Items.Name -join '') | Should -Be 'dacb'
+    }
+    It 'sorts by estimated speed, unknown ones last' {
+        { Set-QueueOrder 'fast' } | Should -Throw
+        & $know 'c' 2e6; & $know 'd' 9e6; & $know 'a' -1
+        $null = Set-QueueOrder 'fast'; ($Items.Name -join '') | Should -Be 'dcab'
+        { Set-QueueOrder 'name' } | Should -Throw
+    }
+    It 'never estimates more than the drive or your limit allows' {
+        & $know 'a' 2e7 1e9
+        (Get-Estimate 'a').Rate | Should -Be 2e7
+        $script:PeekDrive = 8e6; (Get-Estimate 'a').Rate | Should -Be 8e6
+        $script:LimitMBps = 2; (Get-Estimate 'a').Rate | Should -Be 2e6; (Get-Estimate 'a').Why | Should -BeLike '*limit*'
+        $v = @(Get-QueueView | Where-Object Name -EQ 'a')[0]; $v.Total | Should -Be 1e9; $v.EstLeft | Should -Be 500; Get-ViewText $v | Should -BeLike '*Estimated 2*MB/s*'
+        $p = Get-PeekView @(Get-QueueView); $p.known | Should -Be 1; Get-PeekText $p | Should -BeLike '*8 minutes*1 of 4*'
+        & $know 'a' 2e7 37138675351; (Get-PeekView @(Get-QueueView)).seconds | Should -BeGreaterThan 18000
+    }
+    It 'asks for a file list once, and shows it with the live state' {
+        (Get-ItemFiles 'a').known | Should -BeFalse; $null = Get-ItemFiles 'a'; $script:PeekUrgent.Count | Should -Be 1
+        & $know 'a' 0; $s = New-Shared; $s.Files['two.gguf'] = @{ Have = 3L; Size = 5L; Rate = 1.0; State = 'active' }; $script:Slots = @{ a = @{ Shared = $s } }
+        $f = Get-ItemFiles 'a'; $f.count | Should -Be 2; $f.files[0].state | Should -Be 'waiting'; $f.files[1].state | Should -Be 'active'; Get-PartsText $f | Should -BeLike '*two.gguf*downloading*60%*'
+        (Get-ItemFiles 'zzz').error | Should -Not -BeNullOrEmpty
+    }
+    It 'starts the test for all that waits and stops it when pressed again' {
+        $null = Switch-Estimate; $script:PeekTodo.Count | Should -Be 4; $script:PeekAll | Should -Be 4
+        $null = Switch-Estimate; $script:PeekTodo.Count | Should -Be 0; $script:PeekAll | Should -Be 0
+    }
+}

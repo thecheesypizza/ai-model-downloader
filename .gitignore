@@ -1,0 +1,10 @@
+# made while running or testing
+Speed report.txt
+*.before-*
+.handoff/
+CLAUDE.md
+AGENTS.md
+testResults.xml
+Thumbs.db
+desktop.ini
+.DS_Store

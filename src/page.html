@@ -1,0 +1,900 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Model Downloader</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%234C8DFF'/%3E%3Cpath d='M16 6v14m-6-6 6 6 6-6M8 25h16' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+:root[data-theme=dark]{color-scheme:dark;--top:#263145;--bottom:#151A23;--fg:#E4E8F0;--muted:#A3AEC1;--heading:#7FB2FF;--card:#232A36;--hover:#2F3A4D;--picked:#2D3C53;--button:#263244;--accent:#4C8DFF;--on:#0B1424;--line:#3A4660;--panel:#1B2029;--good:#4ADE80;--warn:#FFC83D;--bad:#FF7A70}
+:root[data-theme=light]{color-scheme:light;--top:#F5F2EC;--bottom:#E9E3D9;--fg:#2E2A25;--muted:#5F594F;--heading:#2F6A66;--card:#FBF9F5;--hover:#EFEAE1;--picked:#D8E8E4;--button:#FBF9F5;--accent:#2F7D78;--on:#fff;--line:#B8AE9F;--panel:#EFEBE4;--good:#17673F;--warn:#8A5200;--bad:#A1281F}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:14px/1.45 "Segoe UI",system-ui,sans-serif;color:var(--fg);background:linear-gradient(var(--top),var(--bottom)) fixed;display:grid;grid-template:auto auto 1fr auto/232px 1fr;grid-template-areas:"top top" "note note" "side main" "foot foot"}
+[hidden]{display:none!important}
+button,input,select{font:inherit;color:inherit}
+button,select,input[type=text],input[type=number],input[type=search],input[type=password]{background:var(--button);border:1px solid var(--line);border-radius:6px;padding:5px 11px;min-height:32px}
+button{cursor:pointer}button:hover:not(:disabled){background:var(--hover)}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+a{color:inherit}
+.main-action{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:600}.main-action:hover:not(:disabled){background:var(--accent);filter:brightness(1.1)}
+header{grid-area:top;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px 6px}
+.tabs{display:flex;gap:6px}
+#opt{width:min(780px,calc(100vw - 24px))}#opt[open]{display:flex;flex-direction:column}#opt-nav{flex-wrap:wrap;margin-bottom:6px}#opt-body{overflow:auto;flex:1;min-height:min(430px,52vh);padding-right:6px}#opt-body section[hidden]{display:none}#opt h3:first-child{margin-top:4px}#opt label:not(.check):not(.opt):not(.once label){display:grid;gap:4px;max-width:420px;margin:10px 0}
+#slow-report b{display:block;margin:10px 0 4px}#slow-report p{color:var(--muted);margin:2px 0}#opt .now{color:var(--muted);min-height:1.4em}#opt .now.hot{color:var(--warn)}#opt .bad{color:var(--bad)}#opt-status{min-height:1.4em;margin:8px 0 0}#opt-status.bad{color:var(--bad)}#opt .acts{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}#opt .pair,#opt .pair span{display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap}#opt input[type=number]{width:96px}#opt input[type=number],#opt input[type=time],#opt input[type=datetime-local]{font:inherit;color:var(--fg);background:var(--button);border:1px solid var(--line);border-radius:6px;padding:6px 9px}
+.once{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end;max-width:420px}.once label{display:grid;gap:4px}
+.tt{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}.tt .days{display:flex;gap:4px}.tt .days button{width:38px;padding:6px 0;text-align:center}.tt .days button[aria-pressed=true]{background:var(--accent);color:var(--on);border-color:var(--accent)}.tt label{display:inline-flex!important;gap:6px;align-items:center;margin:0!important}.tt input[type=number]{width:74px!important}
+#tt-week{display:grid;grid-template-columns:38px repeat(48,1fr);row-gap:3px;margin:12px 0 4px;font-size:11.5px;color:var(--muted);align-items:center}#tt-week i{height:11px;background:var(--hover)}#tt-week i.full{background:var(--good)}#tt-week i.slow{background:var(--warn)}#tt-week i.nowcell{outline:2px solid var(--fg);z-index:1}#tt-week span.h{grid-column:span 12}
+.key{display:flex;gap:6px;align-items:center;font-size:12.5px;color:var(--muted)}.key i{width:12px;height:12px;border-radius:3px;background:var(--hover);margin-left:10px}.key i:first-child{margin-left:0}.key i.full{background:var(--good)}.key i.slow{background:var(--warn)}
+.pill[aria-pressed=true],.pill[aria-selected=true]{background:var(--picked);border-color:var(--accent)}
+header .grow{flex:1}
+#q{width:min(270px,60vw)}
+#note{grid-area:note;margin:0 12px 6px;padding:8px 12px;background:var(--panel);border:1px solid var(--warn);border-radius:6px}
+aside{grid-area:side;overflow:auto;margin:0 10px;padding:4px 12px 14px;background:var(--panel);border:1px solid var(--line);border-radius:8px}
+aside h2{font-size:14px;color:var(--heading);margin:14px 0 6px}
+aside button,aside select{width:100%;margin:2px 0;text-align:left}aside label{display:block;margin:6px 0 0;color:var(--muted);font-size:12.5px}
+aside p{margin:4px 0;color:var(--muted);font-size:12.5px;white-space:pre-line;overflow-wrap:anywhere}
+main{grid-area:main;overflow:auto;padding:0 12px 12px 0;min-width:0}
+.bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:0 0 6px}
+.bar label{color:var(--muted);display:flex;gap:6px;align-items:center}
+.group{margin:0 0 8px;content-visibility:auto;contain-intrinsic-size:auto 40px}
+.gh{display:flex;align-items:center;gap:9px}.gh input,.allbox input{width:17px;height:17px;margin:0;flex:none;accent-color:var(--accent);cursor:pointer}.allbox{display:flex;align-items:center;gap:9px;margin:2px 0 10px;cursor:pointer;width:max-content}
+.plate{position:relative}.own{position:absolute;right:-6px;bottom:-6px;width:19px;height:19px;border-radius:50%;display:grid;place-items:center;border:2px solid var(--card);background:var(--good);color:#06210f}.own svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}.own.half{background:var(--warn);color:#2b1a00}.own.queue{background:var(--accent);color:#fff}.own.away,.own.other{background:var(--muted);color:var(--card)}
+.gh>button{background:none;border:0;padding:4px 2px;font-size:17px;font-weight:600;color:var(--heading);text-align:left}
+.gh>button span{font-size:13px;font-weight:400;color:var(--muted)}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(268px,1fr));gap:6px}
+.card{display:flex;gap:9px;align-items:center;padding:7px 9px;background:var(--card);border:2px solid var(--line);border-radius:6px;min-width:0;cursor:pointer}
+.card:hover{background:var(--hover)}.card:has(input:checked){background:var(--picked);border-color:var(--accent)}
+.card.green{border-color:var(--good)}.card.yellow{border-color:var(--warn)}.card.red{border-color:var(--bad)}
+.card input{width:17px;height:17px;flex:none;accent-color:var(--accent);margin:0}
+.plate{flex:none;width:30px;height:30px;border-radius:7px;background:var(--hover);display:grid;place-items:center;font-weight:700}
+.plate.core{background:var(--accent);color:var(--on)}
+.text{min-width:0;flex:1}.text a{display:block;font-weight:600;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.text a:hover{text-decoration:underline}.text small{display:block;color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card.green a{color:var(--good)}.card.yellow a{color:var(--warn)}.card.red a{color:var(--bad)}
+#arc{width:min(980px,94vw);height:min(860px,92vh);max-height:none}#arc[open]{display:flex;flex-direction:column}#arc-nav{flex-wrap:wrap;margin-bottom:12px}#arc-body{flex:1;overflow:auto;min-height:0;padding-right:6px}#arc-status{min-height:1.5em;margin-top:8px;font-weight:600}#arc-status.bad{color:var(--bad)}.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px 18px;align-items:end;margin:14px 0}.opt{display:flex;flex-direction:column;gap:4px;margin:0}.opt.check{flex-direction:row;align-items:center;gap:9px;min-height:34px}.opt select,.opt input:not([type=checkbox]){width:100%}.acts{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 12px}.report{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.55 inherit;font-family:inherit;margin:0;padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);max-height:420px;overflow:auto}.setups{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr));gap:10px;margin-top:12px}.setup{display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:left;padding:12px 14px;white-space:normal;height:auto}.setup span{color:var(--muted);font-size:13px}.setup[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.text small.badge{font-size:11.5px;font-weight:600;color:var(--good)}.text small.badge.part{padding:0;border:0}.text small.badge.part,.text small.badge.changed,.text small.badge.locked{color:var(--warn)}.text small.badge.gone{color:var(--bad)}.text small.badge.moved{color:var(--muted)}
+#tip{position:fixed;z-index:50;width:290px;padding:12px 14px;background:var(--panel);border:1px solid var(--accent);border-radius:8px;box-shadow:0 8px 28px #0006;pointer-events:none}
+#tip b{display:block;overflow-wrap:anywhere}
+#tip .score{display:flex;align-items:center;gap:10px;margin:8px 0}
+#tip .score svg{width:30px;height:30px;flex:none}
+#tip .score strong{font-size:24px;line-height:1}
+#tip .score span{color:var(--muted);font-size:12.5px}
+#tip dl{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:0}#tip dt{color:var(--muted)}#tip dd{margin:0;text-align:right}
+#tip p{margin:8px 0 0;color:var(--muted);font-size:12px}
+.up{color:var(--good)}.middle{color:var(--warn)}.down{color:var(--bad)}
+footer{grid-area:foot;padding:6px 12px 10px}
+#log{height:120px;overflow:auto;margin:0 0 6px;padding:7px 10px;background:var(--card);border:1px solid var(--line);border-radius:6px;font:12.5px/1.45 Consolas,ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+#log .warn{color:var(--warn)}
+.status{display:flex;gap:10px;align-items:center}.status>span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+progress{appearance:none;display:block;width:100%;height:7px;border:0;border-radius:4px;background:var(--card);overflow:hidden}
+progress::-webkit-progress-bar{background:var(--hover)}progress::-webkit-progress-value{background:var(--good)}progress::-moz-progress-bar{background:var(--good)}
+/* download manager */
+#dm{position:fixed;z-index:30;right:16px;bottom:64px;width:min(620px,calc(100vw - 24px));max-height:min(72vh,720px);display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--accent);border-radius:10px;box-shadow:0 14px 44px #0008}
+#dm .head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line)}
+#dm .head h2{font-size:16px;margin:0;flex:1;min-width:150px}
+.room{display:grid;gap:8px;font-size:12.5px;margin:2px 0 8px}#dm .room{width:100%;margin:0}.room .d b{display:block}.room .d.bad b{color:var(--bad)}.room .d.bad{border-left:3px solid var(--bad);padding-left:8px}.room .d span{color:var(--muted)}.room .gauge{display:flex;height:6px;border-radius:4px;overflow:hidden;background:var(--hover);margin:4px 0}.room .gauge i{display:block;flex:none;height:100%;transition:width .4s}.room .gauge .q{background:var(--accent)}.room .gauge .t{background:var(--good)}.bad .gauge .q,.bad .gauge .t{background:var(--bad)}.bad .gauge .t{opacity:.6}.dl .nofit{color:var(--bad);font-weight:600}
+#dm .total{width:100%;color:var(--muted)}
+#rows{overflow:auto;padding:4px 12px 12px}
+#dm .tools{display:flex;flex-wrap:wrap;gap:8px;width:100%}.partsgo{margin-top:7px;font-size:12.5px;padding:3px 9px}.parts{margin:7px 0 0;max-height:250px;overflow:auto;border-left:2px solid var(--line);padding:0 6px 0 12px;font-size:12.5px}.parts div{display:flex;gap:12px;justify-content:space-between;padding:3px 0}.parts span:first-child{min-width:0;overflow-wrap:anywhere}.parts span+span{flex:none;color:var(--muted);font-variant-numeric:tabular-nums}.parts .done span+span{color:var(--good)}
+.dl{padding:10px 0;border-bottom:1px solid var(--line)}
+.dl .line{display:flex;gap:8px;align-items:center}
+.dl .line b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dl .state{font-size:12.5px;color:var(--muted)}.dl.active .state{color:var(--good)}.dl.failed .state{color:var(--bad)}.dl.paused .state{color:var(--warn)}
+.icon{width:34px;min-height:34px;padding:0;display:inline-grid;place-items:center;flex:none}.icon svg{width:16px;height:16px;fill:currentColor}
+.track{margin:7px 0 5px}
+.nums{display:flex;flex-wrap:wrap;gap:2px 16px;font-variant-numeric:tabular-nums}.nums i{font-style:normal;color:var(--muted);margin-right:5px}
+.files{margin:7px 0 0;padding-left:12px;border-left:2px solid var(--line);font-size:12.5px}
+.files div{margin:5px 0}.files .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.files progress{height:4px;margin:3px 0}
+.fin{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:4px 0}
+#dm h3{font-size:13.5px;color:var(--heading);margin:14px 0 2px}
+.empty{color:var(--muted);padding:14px 0}
+body.solo{display:block;overflow:hidden}body.solo>*:not(#dm):not(dialog):not(#toast){display:none!important}body.solo #dm{position:static;width:100%;max-height:none;height:100%;border:0;border-radius:0;box-shadow:none}body.solo .pop{display:none}
+dialog{width:min(680px,calc(100vw - 24px));max-height:84vh;padding:18px 20px;color:var(--fg);background:var(--panel);border:1px solid var(--accent);border-radius:10px}
+dialog::backdrop{background:#0009}dialog h2{margin:0 0 10px;font-size:18px}dialog h3{margin:16px 0 4px;font-size:15px;color:var(--heading)}dialog p{margin:4px 0;max-width:75ch;white-space:pre-line;overflow-wrap:anywhere}
+dialog input[type=text],dialog input[type=password]{width:100%;margin:8px 0}
+#dirs,#fold{width:min(640px,94vw)}#dirs .q{font-weight:600;display:block;margin:12px 0 4px;padding:0}#dirs fieldset{border:0;margin:12px 0 0;padding:0;min-width:0}#dirs .line,#fold .line{display:flex;gap:8px}#dirs .line>*,#fold .line>*{margin:0}#dirs .line input,#fold .line input{flex:1;min-width:0}.drives{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.drives button{font-size:13px;min-height:28px;padding:3px 9px}#dirs-error,#fold-error{color:var(--bad);font-weight:600;min-height:1.4em;margin:8px 0 0}#fold-list{height:min(320px,40vh);overflow:auto;border:1px solid var(--line);border-radius:8px;margin-top:4px;padding:4px}#fold-list button{display:block;width:100%;text-align:left;background:none;border:0}#fold-list button:hover{background:var(--hover)}.hint{color:var(--muted);font-size:13px}#menu{position:fixed;z-index:60;min-width:220px;max-width:min(440px,94vw);padding:5px;border:1px solid var(--line);border-radius:9px;background:var(--panel);box-shadow:0 12px 34px #0007;margin:0;inset:auto;color:var(--fg)}#menu button{display:block;width:100%;text-align:left;background:none;border:0;border-radius:6px;overflow-wrap:anywhere}#menu button:hover,#menu button:focus-visible{background:var(--hover)}#menu hr{border:0;border-top:1px solid var(--line);margin:5px 4px}
+#sums select{width:100%}#sums .q{font-weight:600;display:block;margin:10px 0 4px;padding:0}#sums fieldset{border:0;margin:14px 0 0;padding:0;min-width:0}#sums .line{display:flex;gap:8px;align-items:center}.pick{display:flex;gap:9px;align-items:flex-start;padding:5px 0;cursor:pointer}.pick input{accent-color:var(--accent);margin:3px 0 0;flex:none}.pick code{display:block;font:12.5px/1.5 Consolas,ui-monospace,monospace;overflow-wrap:anywhere;color:var(--muted)}#sum-hint{color:var(--muted)}#sum-folder{max-height:230px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:8px}#sum-folder>button{display:block;width:100%;text-align:left;background:none;border-color:transparent;overflow-wrap:anywhere}#sum-folder .afile{color:var(--heading)}#sum-status{margin-top:12px;overflow-wrap:anywhere}#sum-status.big{font-size:22px;font-weight:600}#sum-status.match{color:var(--good)}#sum-status.bad{color:var(--bad)}.diff{color:var(--bad);font-weight:700;text-decoration:underline}
+.gauge{margin:0 0 9px}.gauge .line{display:flex;justify-content:space-between;gap:8px;font-size:12.5px}.gauge .line span{color:var(--muted);font-variant-numeric:tabular-nums}.bar7{height:6px;border-radius:4px;background:var(--hover);overflow:hidden;margin-top:3px}.bar7 i{display:block;height:100%;border-radius:4px;transform-origin:left;transform:scaleX(var(--v,0));background:var(--c,var(--good))}#pc-live{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:4px 0 14px}#pc-live .gauge{margin:0;padding:9px 10px;border:1px solid var(--line);border-radius:8px;min-width:0}#pc-live .line{flex-direction:column;gap:0}#pc-live .line b{font-size:13.5px}#pc-live .line span{color:var(--fg);font-size:14px}#pc-live canvas{display:block;width:100%;height:44px;margin-top:6px}
+#pc-parts{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:4px 26px}.part{padding:10px 0;border-top:1px solid var(--line);min-width:0}.part.tips{grid-column:1/-1}.part h3{margin:0 0 4px}.part p{margin:2px 0;color:var(--muted)}.part:not(.tips) p:first-of-type{color:var(--fg);font-weight:600}.part.tips p{color:var(--fg);margin:5px 0}.stack{display:flex;height:16px;border-radius:5px;overflow:hidden;margin:8px 0;gap:2px}.stack i{flex:var(--v) 0 0px;min-width:0}.stack .green{background:var(--good)}.stack .yellow{background:var(--warn)}.stack .red{background:var(--bad)}
+.sum{padding:9px 0;border-top:1px solid var(--line)}.sum b{overflow-wrap:anywhere}.sum dl{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:5px 0 0}.sum dt{color:var(--muted)}.sum dd{margin:0;font:12.5px/1.5 Consolas,ui-monospace,monospace;overflow-wrap:anywhere;user-select:all}.sum .match{color:var(--good)}.sum .bad,.sum .missing{color:var(--bad)}.sum .none,.sum .away{color:var(--warn)}
+.ends{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+kbd{font:600 12.5px "Segoe UI",system-ui,sans-serif;display:inline-block;padding:2px 8px;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;background:var(--card)}
+.keys{display:grid;grid-template-columns:auto 1fr;gap:7px 16px;align-items:center}
+#recent{max-height:200px;overflow:auto;font:12.5px/1.4 Consolas,monospace;white-space:pre-wrap;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px}
+#toast{position:fixed;z-index:60;left:50%;bottom:22px;transform:translateX(-50%);padding:9px 16px;border-radius:8px;background:var(--fg);color:var(--panel);max-width:90vw}
+.links a{display:block;padding:3px 0}
+@media (max-width:760px){html,body{height:auto}body{display:flex;flex-direction:column}main{order:1}aside{order:2;margin:0 12px 10px}footer{order:3}main{overflow:visible;padding:0 12px 12px}#dm{right:12px;bottom:12px}}
+/* ---------- motion ---------- */
+:root{--spring:linear(0,.009,.035 2.1%,.141,.281 6.7%,.723 12.9%,.938 16.7%,1.017,1.077,1.121,1.149 24.3%,1.159,1.163,1.161,1.154 29.9%,1.129 32.8%,1.051 39.6%,1.017 43.1%,.991,.977 51%,.974 53.8%,.975 57.1%,.997 69.8%,1.003 76.9%,1.004 83.8%,1);--out:cubic-bezier(.16,1,.3,1)}
+#flow{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none}
+#glow{position:fixed;inset:-20%;z-index:-2;pointer-events:none;background:radial-gradient(38% 34% at 24% 30%,color-mix(in srgb,var(--accent) 30%,transparent),transparent),radial-gradient(34% 40% at 78% 68%,color-mix(in srgb,var(--good) 17%,transparent),transparent);animation:drift 26s ease-in-out infinite alternate}
+@keyframes drift{from{transform:translate(-5%,-4%) rotate(-5deg)}to{transform:translate(7%,6%) rotate(9deg) scale(1.15)}}
+#layer{position:fixed;inset:0;z-index:70;pointer-events:none;overflow:hidden;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;background:none;color:inherit}
+aside,#log{background:color-mix(in srgb,var(--panel) 86%,transparent)}
+.card{background-color:color-mix(in srgb,var(--card) 84%,transparent)}
+.group{padding:3px}
+button{position:relative;overflow:hidden}
+.ripple{position:absolute;width:10px;height:10px;margin:-5px;border-radius:50%;background:currentColor;opacity:.35;pointer-events:none}
+.tabs{position:relative}.glide{position:absolute;left:0;top:0;height:100%;border-radius:6px;background:var(--picked);border:1px solid var(--accent);box-shadow:0 0 16px color-mix(in srgb,var(--accent) 50%,transparent);pointer-events:none}
+html[data-motion=on] header .tabs .pill[aria-selected=true]{background:none;border-color:transparent}
+#speed{display:block;width:100%;height:54px;margin-top:2px}
+.heat{position:absolute;left:0;right:0;bottom:0;height:3px;background:linear-gradient(90deg,var(--accent),var(--good));transform-origin:left;transform:scaleX(var(--heat));border-radius:0 2px 2px 0}
+.card{position:relative;overflow:hidden}
+html[data-motion=off] #flow,html[data-motion=off] #glow,html[data-motion=off] .glide{display:none}
+html[data-motion=off] *,html[data-motion=off] *::before,html[data-motion=off] *::after,html[data-motion=off] *::backdrop{animation:none!important;transition:none!important}
+html[data-motion=on]{
+ button,select,input{transition:background-color .25s,border-color .25s,transform .45s var(--spring),box-shadow .3s,filter .25s,opacity .25s}
+ button:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 5px 16px color-mix(in srgb,var(--accent) 26%,transparent)}
+ button:active:not(:disabled){transform:scale(.95);transition-duration:.08s}
+ aside button:hover:not(:disabled){transform:translateX(5px)}aside button:active:not(:disabled){transform:translateX(5px) scale(.97)}
+ .gh>button:hover:not(:disabled){transform:translateX(4px);box-shadow:none}
+ input:focus,select:focus{box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 24%,transparent)}
+ #q{transition:width .5s var(--out),box-shadow .3s}#q:focus{width:min(380px,60vw)}
+ .icon:hover svg{transform:scale(1.25) rotate(-6deg)}.icon svg{transition:transform .4s var(--spring)}
+ #theme:hover,#open-help:hover{transform:translateY(-1px) rotate(-1.5deg)}
+ .pill[data-chip][aria-pressed=true]{animation:pop .5s var(--spring)}
+ #download.ready{animation:beacon 2.2s ease-in-out infinite}
+ #download::after,#sum-ticked::after{content:"";position:absolute;inset:0;background:linear-gradient(105deg,transparent 40%,#ffffff59 50%,transparent 60%);transform:translateX(-100%)}
+ #download.ready::after{animation:shine 2.8s ease-in-out infinite}
+ .card{transform:perspective(700px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg));transition:transform .35s var(--out),background-color .3s,border-color .3s,box-shadow .35s}
+ .card:hover{background-image:radial-gradient(circle 170px at var(--mx,50%) var(--my,50%),color-mix(in srgb,var(--accent) 34%,transparent),transparent);box-shadow:0 8px 22px #0005}
+ .card:has(input:checked){box-shadow:0 0 14px color-mix(in srgb,var(--accent) 45%,transparent)}
+ .plate{transition:transform .5s var(--spring),background-color .3s}.card:hover .plate{transform:scale(1.14) rotate(-7deg)}.card:has(input:checked) .plate{transform:scale(1.1) rotate(360deg)}
+ .heat{animation:grow 1s var(--out) backwards}
+ progress::-webkit-progress-value{transition:width 1s linear;background:linear-gradient(90deg,color-mix(in srgb,var(--good) 65%,var(--accent)),var(--good));border-radius:4px}
+ .run{position:relative}.run::after{content:"";position:absolute;left:0;top:0;height:100%;width:var(--w,0%);border-radius:4px;background:repeating-linear-gradient(100deg,transparent 0 12px,#ffffff52 16px 22px,transparent 26px 34px);background-size:34.6px 100%;animation:stream .7s linear infinite;transition:width 1s linear;box-shadow:0 0 12px var(--good);pointer-events:none}
+ .dl.active .line b::after{content:"";display:inline-block;width:8px;height:8px;margin-left:9px;border-radius:50%;background:var(--good);animation:ping 1.4s ease-out infinite}
+ .dl.packing .state,.dl.finishing .state,.dl.next .state,.dl.pausing .state{animation:breathe 1.4s ease-in-out infinite alternate}
+ #dm{transition:opacity .3s,transform .6s var(--spring),display .3s allow-discrete;transform-origin:85% 110%}#dm[hidden]{opacity:0;transform:translateY(60px) scale(.82);transition:opacity .25s,transform .28s ease-in,display .28s allow-discrete;pointer-events:none}
+ #tip{transition:opacity .16s,transform .45s var(--spring)}#tip[hidden]{opacity:0}
+ #tip svg{animation:thumb .7s var(--spring)}
+ #toast{transition:opacity .3s,transform .6s var(--spring),display .3s allow-discrete}#toast[hidden]{opacity:0;transform:translate(-50%,40px) scale(.85);pointer-events:none}
+ #note{animation:drop .5s var(--out)}
+ dialog{opacity:0;transform:translateY(46px) scale(.9);transition:opacity .25s,transform .28s ease-in,display .28s allow-discrete,overlay .28s allow-discrete}
+ dialog[open]{opacity:1;transform:none;transition:opacity .25s,transform .6s var(--spring),display .28s allow-discrete,overlay .28s allow-discrete}
+ dialog::backdrop{opacity:0;transition:opacity .3s,display .3s allow-discrete,overlay .3s allow-discrete}dialog[open]::backdrop{opacity:1}
+ #help>div:nth-of-type(2)>*{animation:rise .5s var(--out) backwards}
+ #log div{animation:line .4s var(--out)}
+ #log{transition:height .35s var(--out),opacity .25s,display .35s allow-discrete}#log[hidden]{height:0;opacity:0}
+ .sum{animation:rise .55s var(--out) backwards;animation-delay:calc(min(var(--n,0),14)*55ms);position:relative;overflow:hidden}
+ .sum::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--tone,var(--accent)) 45%,transparent),transparent);transform:translateX(-101%);animation:shine2 .9s calc(min(var(--n,0),14)*55ms + .2s) ease-out;pointer-events:none}
+ .sum:has(.match){--tone:var(--good)}.sum:has(.bad,.missing){--tone:var(--bad)}
+ .sum:has(.bad){animation-name:shake}
+ #sum-status.big{animation:pop .7s var(--spring);transform-origin:left}#sum-status.bad{animation:shake .5s}
+ .bar7 i{transition:transform 1.4s var(--out),background-color .6s}#meters .gauge{animation:fromleft .5s var(--out) backwards}#pc-live .gauge{animation:pop .7s var(--spring) backwards}
+ .part{animation:rise .55s calc(var(--n,0)*90ms) var(--out) backwards}.stack{animation:grow 1.1s .4s var(--out) backwards;transform-origin:left}#pc-status.busy{animation:breathe .7s ease-in-out infinite alternate}
+ .pick{animation:fromleft .45s calc(var(--n,0)*70ms) var(--out) backwards}
+ .sum dd span{animation:hex .35s calc(var(--n)*11ms) ease-out backwards}
+ #sum-status.busy{animation:breathe .7s ease-in-out infinite alternate}
+ .empty{animation:rise .5s var(--out)}
+}
+@starting-style{
+ html[data-motion=on] #dm:not([hidden]){opacity:0;transform:translateY(70px) scale(.8)}
+ html[data-motion=on] #tip:not([hidden]){opacity:0;transform:translateY(12px) scale(.86)}
+ html[data-motion=on] #toast:not([hidden]){opacity:0;transform:translate(-50%,50px) scale(.8)}
+ html[data-motion=on] dialog[open]{opacity:0;transform:translateY(60px) scale(.88)}
+ html[data-motion=on] dialog[open]::backdrop{opacity:0}
+ html[data-motion=on] #log:not([hidden]){height:0;opacity:0}
+}
+html[data-motion=on] body.intro{
+ header{animation:drop .8s var(--out) backwards}aside{animation:fromleft .9s .1s var(--out) backwards}footer{animation:rise .8s .25s var(--out) backwards}
+ aside>*{animation:fromleft .6s calc(.15s + var(--n,0)*18ms) var(--out) backwards}
+}
+@supports (animation-timeline:view()){html[data-motion=on] #list .card{animation:enter linear both;animation-timeline:view();animation-range:entry 0% entry 90%}}
+@keyframes enter{from{opacity:.15;scale:.86}}
+@keyframes hex{from{opacity:0;color:var(--accent)}}
+@keyframes pop{from{transform:scale(.8)}}
+@keyframes beacon{50%{box-shadow:0 0 26px color-mix(in srgb,var(--accent) 75%,transparent)}}
+@keyframes shine{0%,35%{transform:translateX(-100%)}80%,to{transform:translateX(100%)}}
+@keyframes shine2{to{transform:translateX(101%)}}
+@keyframes stream{to{background-position-x:34.6px}}
+@keyframes ping{from{box-shadow:0 0 0 0 color-mix(in srgb,var(--good) 80%,transparent)}to{box-shadow:0 0 0 10px transparent}}
+@keyframes breathe{from{opacity:.45}}
+@keyframes grow{from{transform:scaleX(0)}}
+@keyframes thumb{from{rotate:-60deg;scale:.2}}
+@keyframes rise{from{opacity:0;transform:translateY(22px)}}
+@keyframes drop{from{opacity:0;transform:translateY(-34px)}}
+@keyframes fromleft{from{opacity:0;transform:translateX(-46px)}}
+@keyframes line{from{opacity:0;transform:translateX(-18px)}}
+@keyframes shake{0%{opacity:0;transform:translateX(-16px)}30%{transform:translateX(12px)}55%{transform:translateX(-7px)}80%{transform:translateX(4px)}}
+::view-transition-old(root),::view-transition-new(root){animation:none;mix-blend-mode:normal}
+</style>
+</head>
+<body>
+<header>
+  <div class="tabs" role="tablist" aria-label="Lists">
+    <button class="pill" role="tab" data-tab="model">Models</button>
+    <button class="pill" role="tab" data-tab="trend">Trending</button>
+    <button class="pill" role="tab" data-tab="knowledge">Knowledge</button>
+    <button class="pill" role="tab" data-tab="software">Software</button>
+  </div>
+  <span class="grow"></span>
+  <input type="search" id="q" placeholder="Search" aria-label="Search the list">
+  <button id="open-dm">Download manager</button>
+  <button id="open-opt">Options</button>
+  <button id="open-help">Help</button>
+  <button id="theme" aria-label="Switch between dark and light">Light</button>
+</header>
+<div id="note" role="status" hidden></div>
+<aside aria-label="Actions">
+  <h2>Download</h2>
+  <button class="main-action live" id="download">Download selected</button>
+  <button class="live" id="pause">Pause all</button>
+  <button class="live" id="resume">Resume unfinished</button>
+  <p id="count">Nothing ticked.</p>
+  <div id="room" class="room" role="status" hidden></div>
+  <button id="clear">Clear ticks</button>
+  <h2>Archive</h2>
+  <button class="live" id="arc-open">Archive tools</button>
+  <p id="arc-note"></p>
+  <button id="pick-save">Save selection</button>
+  <button id="pick-load">Load selection</button>
+  <input type="file" id="pick-file" accept=".json,application/json" hidden>
+  <h2>My PC</h2>
+  <p id="hw"></p>
+  <div id="meters" hidden></div>
+  <button class="live" id="pc-open">Detect GPU, CPU and RAM</button>
+  <button class="live" id="memory">Set memory by hand</button>
+  <button class="live" data-job="speed">Test my speed</button>
+  <h2>Folder</h2>
+  <p id="root"></p>
+  <button class="live" id="folder">Change folder</button>
+  <button class="live" id="openfolder">Open folder</button>
+  <h2>Save space</h2>
+  <button class="live" data-ticked="pack">Pack ticked now</button>
+  <button class="live" data-ticked="unpack">Unpack ticked</button>
+  <h2>Look after downloads</h2>
+  <button class="live" data-ticked="verify">Verify ticked</button>
+  <button class="live" id="sums-open">Verify a file: MD5 / SHA</button>
+  <button class="live" data-ticked="protect">Add repair data</button>
+  <button class="live" data-ticked="repair">Check and repair</button>
+  <button class="live" data-ticked="scan">Scan for unsafe code</button>
+  <button class="live" id="about">Save description and licence</button>
+  <button class="live" data-job="updates">Check for newer versions</button>
+  <button class="live" data-ticked="importlm">Send ticked to LM Studio</button>
+  <button class="live" data-ticked="importollama">Send ticked to Ollama</button>
+  <h2>The list</h2>
+  <p id="refresh-text"></p>
+  <button class="live" id="refreshnow">Refresh everything now</button>
+  <button class="live" data-job="trending">Refresh trending</button>
+  <button class="live" data-job="stats">Refresh download counts</button>
+  <button class="live" data-job="links">Check all links</button>
+  <button class="live" data-job="fit">What fits my GPU?</button>
+  <button class="live" id="quit">Quit</button>
+</aside>
+<main id="main">
+  <div class="bar">
+    <span id="chips" style="display:contents"></span>
+    <label>Sort<select id="sort"><option value="">By category</option><option value="score">Best liked</option><option value="dlall">Most downloaded</option><option value="dl30">Most downloaded this month</option><option value="out">Newest</option><option value="gb">Smallest</option><option value="gbd">Largest</option><option value="name">Name</option></select></label>
+    <label>Downloads a month<select id="mindl"><option value="0">Any</option><option value="1000">1k or more</option><option value="10000">10k or more</option><option value="100000">100k or more</option><option value="1000000">1M or more</option></select></label>
+    <button id="expand">Open all</button>
+    <span id="shown" style="color:var(--muted)"></span>
+  </div>
+  <div id="places" class="bar links" hidden></div>
+  <div id="list"></div>
+</main>
+<footer>
+  <div id="log" role="log" aria-label="Status log" tabindex="0"></div>
+  <div class="status"><span id="status">Starting…</span><button id="stopjob" hidden>Stop task</button><button id="toggle-log">Hide log</button></div>
+  <div class="track" id="bar-track"><progress id="bar" max="100" value="0" aria-label="Progress"></progress></div>
+</footer>
+
+<section id="dm" role="dialog" aria-label="Download manager" hidden>
+  <div class="head">
+    <h2>Download manager</h2>
+    <button class="live" id="dm-rest" title="What is running carries on. Everything that waits is put on hold. (O)">Pause the rest</button><button class="live" id="dm-all">Pause all</button>
+    <button class="pop" id="dm-pop">Own window</button>
+    <button class="icon" id="dm-close" aria-label="Close the download manager"></button>
+    <div class="total" id="dm-total"></div>
+    <div id="dm-room" class="room" hidden></div>
+    <div class="tools"><button class="live" id="dm-est" title="Tests a few megabytes of everything that waits (V)">Estimate speeds</button><button class="live" id="dm-size" title="Changes the order of the queue (Z)">Sort by size: smallest first</button><button class="live" id="dm-fast" title="Puts the highest estimated speed on top">Fastest first</button><button class="live" id="dm-files" title="The separate files of every item (F)">Show all files</button></div>
+    <progress id="dm-bar" max="100" value="0" aria-label="All downloads together" hidden></progress>
+  </div>
+  <div id="rows"></div>
+</section>
+
+<div id="tip" role="tooltip" hidden></div>
+<dialog id="help"></dialog>
+<dialog id="ask"><form method="dialog"><h2>Question</h2><div id="recent"></div><p id="ask-text"></p><input id="ask-in" type="text" autocomplete="off" aria-labelledby="ask-text"><div class="ends"><button value="no" id="ask-no">Cancel</button><button value="yes" class="main-action" id="ask-yes">OK</button></div></form></dialog>
+<dialog id="opt" aria-labelledby="opt-title"><h2 id="opt-title">Options</h2><div id="opt-nav" class="tabs" role="tablist" aria-label="Options"></div>
+<div id="opt-body">
+<section data-opt="schedule">
+  <p class="now" id="tt-now" role="status"></p>
+  <h3>Once</h3>
+  <div class="once"><label>Start everything<input type="datetime-local" class="live" id="once-start"></label><button class="live" id="once-start-x">Clear</button><label>Stop everything<input type="datetime-local" class="live" id="once-stop"></label><button class="live" id="once-stop-x">Clear</button></div>
+  <h3>Every week</h3>
+  <label class="opt check"><input type="checkbox" class="live" id="tt-on"><span>Only download at the times below</span></label>
+  <div id="tt-rows"></div>
+  <div class="acts"><button class="live" id="tt-add">Add a period</button><button class="live" data-tt="nights">Nights</button><button class="live" data-tt="weekend">Nights and weekends</button><button class="live" data-tt="work">Outside working hours</button></div>
+  <div class="opt"><label for="tt-out">At all other times</label><span class="pair"><select class="live" id="tt-out"><option value="pause">Wait</option><option value="slow">Go on slowly</option></select><span id="tt-slow"><input type="number" class="live" id="tt-outlimit" min="0.1" max="1000" step="0.1" aria-label="Speed at all other times, in MB/s"> MB/s</span></span></div>
+  <div id="tt-week" role="img" aria-label="The week at a glance"></div>
+  <p class="key"><i class="full"></i>Full speed<i class="slow"></i>Limited<i class="off"></i>Waits</p>
+  <p id="tt-error" class="bad" role="alert"></p>
+  <button class="live" id="tt-anyway">Download now anyway</button>
+</section>
+<section data-opt="speed">
+  <h3>Speed limit</h3>
+  <label class="opt"><span>All downloads together, in MB/s (0 = no limit)</span><input type="number" class="live" id="limit" min="0" max="1000" step="0.1"></label>
+  <div class="acts" id="limit-quick"></div>
+  <button class="live" data-job="whyslow">Find out why it is slow</button>
+  <div id="slow-report" role="status"></div>
+  <h3>Slow downloads</h3>
+  <div class="opts" data-section="slow"></div>
+  <h3>Keep the network calm</h3>
+  <div class="opts" data-section="speed"></div>
+  <p class="now" id="watch-now" role="status"></p>
+</section>
+<section data-opt="downloads">
+  <h3>Engine</h3><label>Download engine<select class="live" id="engine"></select></label><label>Downloads at once<select class="live" id="max"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+  <div class="opts" data-section="after"></div>
+  <h3>Save space</h3><label>Pack finished downloads<select class="live" id="archive"><option value="off">Never</option><option value="smart">When it saves space</option><option value="always">Always</option></select></label>
+</section>
+<section data-opt="folders">
+  <p id="opt-root"></p><button class="live" id="opt-folders">Choose folders</button>
+  <label class="opt check"><input type="checkbox" class="live" id="opt-ask"><span>Ask where downloads go every time I open the app</span></label>
+</section>
+<section data-opt="more">
+  <h3>The list</h3><label>Refresh by itself<select class="live" id="refreshhours"><option value="12">Every 12 hours</option><option value="6">Every 6 hours</option><option value="24">Once a day</option><option value="0">Never</option></select></label>
+  <h3>Privacy</h3><p id="proxy-now"></p>
+  <button class="live" id="proxy">Set proxy</button>
+  <button class="live" data-job="proxy">Show what sites see</button>
+  <button class="live" id="token">Hugging Face token</button>
+  
+  <h3>Look</h3><div class="acts"><button id="opt-theme">Switch between dark and light</button><button id="opt-motion">Switch animations on or off</button></div>
+  <h3>More settings</h3><p>Several drives, second copies, health checks, rules for downloading by itself and alerts are in Archive tools.</p><button class="live" id="opt-arc">Open Archive tools</button>
+</section>
+</div><p id="opt-status" role="status"></p><div class="ends"><button id="opt-close" class="main-action">Close</button></div></dialog>
+<dialog id="pc" aria-labelledby="pc-title"><h2 id="pc-title">My PC</h2><p id="pc-status" role="status"></p>
+<div id="pc-live" hidden></div><div id="pc-parts"></div><div id="pc-fit" hidden><h3>Models in the list</h3><div class="stack" aria-hidden="true"><i class="green"></i><i class="yellow"></i><i class="red"></i></div><div class="nums" id="pc-count"></div></div>
+<div class="ends"><button id="pc-hand">Set memory by hand</button><button id="pc-show">Show what fits my GPU</button><button id="pc-again">Read again</button><button id="pc-close" class="main-action">Close</button></div></dialog>
+<dialog id="sums" aria-labelledby="sums-title"><h2 id="sums-title">Verify a file</h2>
+<label class="q" for="sum-pick">File</label><select id="sum-pick"></select>
+<div id="sum-other" hidden><div class="line"><input type="text" id="sum-file" autocomplete="off" spellcheck="false" aria-label="Full name of the file" placeholder="D:\Downloads\setup.exe"><button id="sum-browse">Browse</button></div><div id="sum-folder" hidden></div></div>
+<fieldset><legend class="q">Checksum it should have</legend><p id="sum-hint"></p><div id="sum-list"></div>
+<label class="pick"><input type="radio" name="sum" value="paste" id="sum-paste">One that I paste (MD5, SHA-1, SHA-256 or SHA-512)</label><input type="text" id="sum-want" autocomplete="off" spellcheck="false" aria-label="Checksum that I paste"></fieldset>
+<div class="ends"><button id="sum-ticked">Check everything ticked</button><button id="sum-one" class="main-action">Verify this file</button></div>
+<div id="sum-status" role="status"></div><div id="sum-rows"></div><div class="ends"><button id="sum-close">Close</button></div></dialog>
+<dialog id="arc" aria-labelledby="arc-title"><h2 id="arc-title">Archive tools</h2><div id="arc-nav" class="tabs" role="tablist" aria-label="Archive tools"></div><div id="arc-body"></div><div id="arc-status" role="status"></div><div class="ends"><button id="arc-close" class="main-action">Close</button></div></dialog>
+<dialog id="dirs" aria-labelledby="dirs-title"><h2 id="dirs-title">Where should downloads go?</h2><p id="dirs-note" hidden></p>
+<label class="q" for="dirs-done">Completed downloads</label><div class="line"><input type="text" id="dirs-done" autocomplete="off" spellcheck="false"><button id="dirs-done-browse">Browse</button></div><div class="drives" id="dirs-done-drives"></div>
+<fieldset><legend class="q">Unfinished downloads (temporary files)</legend>
+<label class="pick"><input type="radio" name="dirs" id="dirs-same">Keep them in the same folder</label><label class="pick"><input type="radio" name="dirs" id="dirs-other">In this folder, and move them when they are complete</label>
+<div class="line"><input type="text" id="dirs-temp" autocomplete="off" spellcheck="false" aria-label="Folder for unfinished downloads"><button id="dirs-temp-browse">Browse</button></div><div class="drives" id="dirs-temp-drives"></div></fieldset>
+<p id="dirs-error" role="alert"></p><label class="pick"><input type="checkbox" id="dirs-ask">Ask me every time I open the app</label>
+<div class="ends"><button id="dirs-keep">Keep as it was</button><button id="dirs-use" class="main-action">Use these folders</button></div></dialog>
+<dialog id="fold" aria-labelledby="fold-title"><h2 id="fold-title">Choose a folder</h2><div class="drives" id="fold-drives"></div><div class="line"><input type="text" id="fold-path" autocomplete="off" spellcheck="false" aria-label="Folder"><button id="fold-go">Open</button></div><p id="fold-error" role="alert"></p><div id="fold-list"></div><p class="hint">For a new folder, type its name at the end of the line above.</p><div class="ends"><button id="fold-no">Cancel</button><button id="fold-yes" class="main-action">Choose this folder</button></div></dialog>
+<div id="menu" role="menu" hidden></div>
+<div id="toast" role="status" hidden></div>
+
+<script type="application/json" id="data">__DATA__</script>
+<script>
+'use strict';
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const el=(tag,props={},...kids)=>{const n=Object.assign(document.createElement(tag),props);n.append(...kids.filter(k=>k!=null));return n};
+const store={get(k,d){try{return JSON.parse(localStorage.getItem('aimd-'+k))??d}catch{return d}},set(k,v){try{localStorage.setItem('aimd-'+k,JSON.stringify(v))}catch{}}};
+const DATA=JSON.parse($('#data').textContent);
+const solo=new URLSearchParams(location.search).has('manager');
+let key=new URLSearchParams(location.hash.slice(1)).get('key')||'';
+try{if(key){sessionStorage.setItem('aimd-key',key);history.replaceState(null,'',location.pathname+location.search)}else key=sessionStorage.getItem('aimd-key')||''}catch{}
+const live=location.protocol.startsWith('http')&&!!key;
+let models=DATA.models,sites=DATA.sites,state=null,version=0,tab=store.get('tab','model'),chip='',picked=new Set(),open=new Set(store.get('open',[])),lastCard=null;
+const ICON={folder:'M1 3h5l2 2h7v9H1z',play:'M4 2v12l10-6z',pause:'M3 2h4v12H3zM9 2h4v12H9z',up:'M8 2 2 8h4v6h4V8h4z',x:'M3 1 1 3l5 5-5 5 2 2 5-5 5 5 2-2-5-5 5-5-2-2-5 5z'};
+const svg=d=>{const s=document.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('viewBox','0 0 16 16');s.setAttribute('aria-hidden','true');const p=document.createElementNS(s.namespaceURI,'path');p.setAttribute('d',d);s.append(p);return s};
+const HAND='M2 21h4V9H2zM22 10a2 2 0 0 0-2-2h-6.3l1-4.6v-.3c0-.4-.2-.8-.4-1.1L13.200 1 6.600 7.600C6.200 8 6 8.500 6 9v10a2 2 0 0 0 2 2h9c.8 0 1.500-.5 1.800-1.200l3-7.100c.1-.2.2-.5.2-.7z';
+const thumb=kind=>{const s=svg(HAND);s.setAttribute('viewBox','0 0 24 24');s.style.fill='currentColor';if(kind==='down')s.style.transform='rotate(180deg)';if(kind==='middle')s.style.transform='rotate(-90deg)';return s};
+
+/* ---------- numbers ---------- */
+const size=b=>{if(!(b>0))return '0 B';const u=['B','KB','MB','GB','TB'];let i=0;while(b>=1000&&i<4){b/=1000;i++}return (i<2?b.toFixed(0):b.toFixed(b<100?2:1))+' '+u[i]};
+const left=s=>{if(!(s>0)||s>8640000)return '';const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?`${h}h ${String(m).padStart(2,'0')}m`:m?`${m}m ${String(Math.floor(s%60)).padStart(2,'0')}s`:`${Math.max(1,Math.round(s))}s`};
+const count=n=>n<0?'':n>=1e9?(n/1e9).toFixed(1)+'B':n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e3?(n/1e3).toFixed(0)+'k':String(n);
+const day=d=>{const [y,m,t]=d.split('-').map(Number);return new Date(y,m-1,t).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'})};
+
+/* ---------- talking to the program ---------- */
+async function api(path,body){
+  const r=await fetch(path,{method:body?'POST':'GET',headers:{'x-key':key},body:body?JSON.stringify(body):undefined,cache:'no-store'});
+  const j=await r.json();if(!r.ok)throw Object.assign(new Error(j.error||'Something went wrong.'),{answered:true});return j}
+async function act(op,more={}){if(!live)return say('Open this page with Start Web Page to use the buttons.');
+  try{const r=await api('/api/do',{op,...more});if(r.message)say(r.message);poke();return true}catch(e){say(e.answered?e.message:'The downloader is not running. Start it again with Start Web Page.')}}
+let toastTimer;function say(t){const n=$('#toast');n.textContent=t;n.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>n.hidden=true,5000)}
+function note(t){const n=$('#note');n.hidden=!t;if(n.textContent!==t)n.textContent=t||''}
+
+/* ---------- motion ---------- */
+// Everything that moves lives here and in the motion styles. The Motion button switches all of it off.
+const M=(()=>{
+  const root=document.documentElement,calm=matchMedia('(prefers-reduced-motion:reduce)'),layer=el('div',{id:'layer'}),flow=el('canvas',{id:'flow'}),glow=el('div',{id:'glow'}),graph=el('canvas',{id:'speed'});
+  for(const n of [layer,flow,glow,graph])n.setAttribute('aria-hidden','true');document.body.prepend(glow,flow);document.body.append(layer);
+  // Shown again each time, so that it lies above an open box.
+  const lift=()=>{if(!layer.showPopover)return;layer.popover='manual';if(layer.matches(':popover-open'))layer.hidePopover();layer.showPopover()};$('#dm-total').after(graph);
+  const on=()=>root.dataset.motion==='on',OUT='cubic-bezier(.16,1,.3,1)',SPRING=getComputedStyle(root).getPropertyValue('--spring').trim()||OUT;
+  const button=el('button',{id:'motion',className:'pill',textContent:'Motion',title:'Switch the animations on or off'});$('#theme').before(button);
+  const set=(v,keep)=>{root.dataset.motion=v?'on':'off';button.setAttribute('aria-pressed',v);if(keep)store.set('motion',v);if(v){colours();if(!raf)raf=requestAnimationFrame(frame)}else{layer.replaceChildren();sparks.length=0}glide(true)};
+
+  /* the current behind the list: it runs as fast as your downloads do */
+  let W=0,H=0,D=1,bits=[],sparks=[],raf=0,last=0,slow=0,most=150,speed=1,goal=1,px=-999,py=-999,tone=['#4C8DFF','#4ADE80'];
+  const ctx=flow.getContext('2d'),gtx=graph.getContext('2d');
+  const colours=()=>{const c=getComputedStyle(root);tone=[c.getPropertyValue('--accent').trim(),c.getPropertyValue('--good').trim()]};
+  const fit=()=>{D=Math.min(devicePixelRatio||1,1.5);W=innerWidth;H=innerHeight;flow.width=W*D;flow.height=H*D;ctx.setTransform(D,0,0,D,0,0)};
+  const bit=()=>({x:Math.random()*W,y:Math.random()*H,z:.3+Math.random()*.9,c:Math.random()<.72?0:1});
+  function frame(t){
+    raf=0;if(!on())return ctx.clearRect(0,0,W,H);
+    const dt=Math.min(50,t-last||16);last=t;
+    // On a slow computer the number of streaks goes down until it is smooth.
+    if(dt>30&&++slow>40){slow=0;most=Math.max(30,Math.round(most*.7))}else if(dt<20&&slow>0)slow-=.2;
+    const n=Math.min(most,Math.round(W*H/9000));while(bits.length<n)bits.push(bit());bits.length=n;
+    speed+=(goal-speed)*.03;ctx.clearRect(0,0,W,H);ctx.lineCap='round';
+    for(const b of bits){
+      const a=Math.sin(b.y*.006+t*.00013)*.75+Math.cos(b.x*.004-t*.0001)*.55,v=speed*b.z*dt*.055;let dx=Math.cos(a)*v,dy=Math.sin(a)*v;
+      const mx=b.x-px,my=b.y-py,q=mx*mx+my*my;if(q<19600&&q>1){const f=(1-Math.sqrt(q)/140)*dt*.16/Math.sqrt(q);dx+=mx*f;dy+=my*f}
+      b.x+=dx;b.y+=dy;if(b.x>W+30||b.y<-30||b.y>H+30||b.x<-40){b.x=-20;b.y=Math.random()*H}
+      const k=5+speed*3;ctx.globalAlpha=.2+b.z*.42;ctx.strokeStyle=tone[b.c];ctx.lineWidth=b.z*2;ctx.beginPath();ctx.moveTo(b.x,b.y);ctx.lineTo(b.x-dx*k,b.y-dy*k);ctx.stroke()}
+    ctx.globalAlpha=1;
+    for(const s of sparks){s.life-=dt;s.vy+=.0011*dt;s.x+=s.vx*dt;s.y+=s.vy*dt;s.n.style.transform=`translate(${s.x}px,${s.y}px) rotate(${s.x*3}deg)`;s.n.style.opacity=Math.min(1,s.life/400);if(s.life<=0)s.n.remove()}
+    sparks=sparks.filter(s=>s.life>0);
+    if(!$('#dm').hidden)chart();
+    raf=requestAnimationFrame(frame)}
+
+  /* the last minute and a half of download speed */
+  let history=[],stamp=0;
+  function chart(){
+    const w=graph.clientWidth,h=54;graph.hidden=!history.some(v=>v>0);if(graph.hidden||!w)return;
+    if(graph.width!==Math.round(w*D)){graph.width=Math.round(w*D);graph.height=h*D}
+    gtx.setTransform(D,0,0,D,0,0);gtx.clearRect(0,0,w,h);const top=Math.max(...history)*1.15,step=w/88,move=on()?Math.min(1,(performance.now()-stamp)/1000):1,y=v=>h-3-(h-8)*v/top;
+    const P=history.map((v,i)=>[w-(history.length-1-i)*step+(1-move)*step,y(v)]);gtx.beginPath();gtx.moveTo(P[0][0],P[0][1]);
+    for(let i=1;i<P.length;i++){const m=(P[i-1][0]+P[i][0])/2;gtx.bezierCurveTo(m,P[i-1][1],m,P[i][1],P[i][0],P[i][1])}
+    gtx.strokeStyle=tone[1];gtx.lineWidth=2;gtx.stroke();const g=gtx.createLinearGradient(0,0,0,h);g.addColorStop(0,tone[1]+'88');g.addColorStop(1,tone[1]+'00');gtx.lineTo(P.at(-1)[0],h);gtx.lineTo(P[0][0],h);gtx.fillStyle=g;gtx.fill()}
+
+  const burst=(x,y,n=46)=>{if(!on())return;lift();for(let i=0;i<n&&sparks.length<160;i++){const a=Math.random()*6.283,v=.12+Math.random()*.6,k=el('i');k.style.cssText=`position:absolute;left:0;top:0;width:${5+Math.random()*6}px;height:${4+Math.random()*5}px;border-radius:2px;background:${['var(--accent)','var(--good)','var(--warn)','var(--heading)'][i%4]}`;layer.append(k);sparks.push({n:k,x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v-.35,life:900+Math.random()*700})}};
+  const mid=n=>{const r=n.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]};
+  const hit=(n,k=1.08)=>on()&&n.animate([{scale:1},{scale:k},{scale:1}],{duration:420,easing:SPRING});
+  function fly(from,to,delay=0){
+    if(!on()||!from||!to)return;const [x,y]=mid(from),[u,v]=mid(to);if(!(x||y)||!(u||v))return;const c=from.cloneNode(true);c.style.cssText=`position:absolute;left:${x-15}px;top:${y-15}px;margin:0;transition:none`;layer.append(c);
+    const lift=Math.min(160,60+Math.abs(u-x)*.22);
+    c.animate([{transform:'none',opacity:1},{transform:`translate(${(u-x)/2}px,${(v-y)/2-lift}px) scale(1.35) rotate(180deg)`,opacity:1,offset:.5},{transform:`translate(${u-x}px,${v-y}px) scale(.25) rotate(360deg)`,opacity:.3}],{duration:680,delay,easing:'cubic-bezier(.45,.05,.4,1)',fill:'backwards'}).finished.then(()=>{c.remove();hit(to)},()=>c.remove())}
+
+  /* the list: things that stay slide to their new place, new ones spring in, old ones fade */
+  let way=0;const seen=()=>{const m=new Map,box=$('#main').getBoundingClientRect(),a=Math.max(0,box.top),b=Math.min(innerHeight,box.bottom);for(const n of $$('#list .card,#list .gh>button')){const r=n.getBoundingClientRect();if(r.top>b+40&&m.size)break;if(r.height&&r.bottom>a&&r.top<b)m.set(n.dataset.no||n.dataset.cat,{n,r})}return m};
+  const before=()=>on()&&!solo?seen():null;
+  function after(old){
+    glide();if(!old)return;const now=seen();let i=0;
+    for(const [k,{n,r}] of now){const o=old.get(k);
+      if(o&&!way){const x=o.r.left-r.left,y=o.r.top-r.top;if(Math.abs(x)+Math.abs(y)>2)n.animate([{translate:`${x}px ${y}px`},{translate:'0 0'}],{duration:520,easing:OUT});continue}
+      n.animate([{opacity:0,translate:way?`${way*90}px 0`:'0 26px',scale:.9},{opacity:1,translate:'0 0',scale:1}],{duration:560,delay:Math.min(i++,30)*16,easing:OUT,fill:'backwards'})}
+    let g=0;for(const [k,{n,r}] of old)if(!now.has(k)&&n.classList.contains('card')&&g++<18){const c=n.cloneNode(true);c.inert=true;c.style.cssText=`position:absolute;margin:0;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;animation:none`;layer.append(c);c.animate([{opacity:.9},{opacity:0,translate:way?`${-way*90}px 0`:'0 -14px',scale:.88}],{duration:240,easing:'ease-in'}).finished.then(()=>c.remove(),()=>c.remove())}
+    way=0}
+  const mark=$('header .tabs').appendChild(el('span',{className:'glide'}));mark.setAttribute('aria-hidden','true');$('header .tabs').prepend(mark);
+  function glide(jump){const t=$('[data-tab][aria-selected=true]');if(!t||!t.offsetWidth)return;const to={translate:`${t.offsetLeft}px 0`,width:t.offsetWidth+'px'},was=mark.dataset.at,at=t.offsetLeft+' '+t.offsetWidth;if(was===at)return;
+    if(was&&!jump&&on()){const [x,w]=was.split(' ');mark.animate([{translate:`${x}px 0`,width:w+'px'},to],{duration:620,easing:SPRING})}Object.assign(mark.style,to);mark.dataset.at=at}
+
+  /* rows of the download manager change places */
+  const rowsBefore=()=>on()?new Map([...$$('#rows .dl')].map(n=>[n,n.getBoundingClientRect()])):null;
+  function rowsAfter(old){if(!old)return;for(const n of $$('#rows .dl')){const o=old.get(n),r=n.getBoundingClientRect();if(!o)n.animate([{opacity:0,translate:'60px 0'},{opacity:1,translate:'0 0'}],{duration:560,easing:OUT});else if(Math.abs(o.top-r.top)>3)n.animate([{translate:`0 ${o.top-r.top}px`},{translate:'0 0'}],{duration:520,easing:OUT})}}
+
+  let finished=null;
+  function tick(s){
+    const rate=s.queue.reduce((a,v)=>a+(v.State==='active'?v.Rate:0),0);history.push(rate);if(history.length>90)history.shift();stamp=performance.now();if(!on())chart();
+    goal=rate>0?Math.min(9,2+Math.log10(1+rate/1e5)*2.2):1;
+    const f=s.finished||[],n=f.length;if(finished!==null&&n>finished){const [x,y]=$('#dm').hidden?mid($('#open-dm')):[innerWidth-320,innerHeight*.5];burst(solo?innerWidth/2:x,y);if(on())$('#open-dm').animate([{rotate:'0deg'},{rotate:'-5deg'},{rotate:'5deg'},{rotate:'0deg'}],{duration:420})}finished=n}
+  const countUp=(n,to,tail='')=>{if(!on())return;const a=performance.now(),go=t=>{const p=Math.min(1,(t-a)/650);n.textContent=Math.round(to*(1-(1-p)**3))+tail;if(p<1&&n.isConnected)requestAnimationFrame(go);else n.textContent=to+tail};n.textContent='0'+tail;requestAnimationFrame(go)};
+  function reveal(change,from){
+    if(!on()||!document.startViewTransition)return change(),colours();const [x,y]=mid(from),r=Math.hypot(Math.max(x,innerWidth-x),Math.max(y,innerHeight-y));
+    const v=document.startViewTransition(()=>{change();colours()});v.ready.then(()=>root.animate({clipPath:[`circle(0 at ${x}px ${y}px)`,`circle(${r}px at ${x}px ${y}px)`]},{duration:750,easing:'cubic-bezier(.4,0,.2,1)',pseudoElement:'::view-transition-new(root)'}),()=>{})}
+
+  document.addEventListener('pointerdown',e=>{const b=e.target.closest('button');if(!b||b.disabled||!on())return;const r=b.getBoundingClientRect(),s=el('span',{className:'ripple'});s.style.left=e.clientX-r.left+'px';s.style.top=e.clientY-r.top+'px';b.append(s);s.animate([{transform:'scale(0)',opacity:.4},{transform:`scale(${r.width/4})`,opacity:0}],{duration:620,easing:'ease-out'}).finished.then(()=>s.remove(),()=>s.remove())});
+  let tilted=null;const flat=()=>{if(tilted){tilted.style.removeProperty('--rx');tilted.style.removeProperty('--ry');tilted=null}};
+  addEventListener('pointermove',e=>{px=e.clientX;py=e.clientY;if(!on()||e.pointerType==='touch')return;const c=e.target.closest?.('#list .card');if(c!==tilted)flat();if(!c)return;tilted=c;const r=c.getBoundingClientRect(),x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;c.style.setProperty('--mx',x*100+'%');c.style.setProperty('--my',y*100+'%');c.style.setProperty('--ry',(x-.5)*11+'deg');c.style.setProperty('--rx',(.5-y)*13+'deg')},{passive:true});
+  document.addEventListener('pointerleave',()=>{px=py=-999;flat()});
+  addEventListener('resize',()=>{fit();glide(true)});
+  button.onclick=()=>set(!on(),true);calm.addEventListener('change',()=>{if(store.get('motion',null)===null)set(!calm.matches)});
+  $$('aside>*').forEach((n,i)=>n.style.setProperty('--n',i));
+  fit();document.body.classList.add('intro');setTimeout(()=>document.body.classList.remove('intro'),2200);
+  return {on,set,start:()=>set(store.get('motion',null)??!calm.matches),before,after,turn:d=>way=d,rowsBefore,rowsAfter,tick,fly,hit,burst,countUp,reveal,mid}
+})();
+
+/* ---------- the list ---------- */
+const CHIPS=[['','All'],['Core','Core'],['Extra','Extra'],['Small','Small'],['Lic','Restricted licence'],['unc','Abliterated / uncensored'],['fit','Fits my GPU'],['new','Just added'],['risk','Disappearing'],['have','Downloaded'],['todo','Not downloaded']];
+for(const [v,t] of CHIPS){const b=el('button',{className:'pill',textContent:t});b.dataset.chip=v;b.onclick=()=>{chip=v;draw()};$('#chips').append(b)}
+const justAdded=m=>!!m.added&&Date.now()-Date.parse(m.added)<14*864e5;
+let minDl=0;$('#mindl').onchange=e=>{minDl=+e.target.value;limitRows=300;draw()};
+function visible(){
+  const s=$('#q').value.trim().toLowerCase();
+  return models.filter(m=>(chip==='risk'?!!m.flag:tab==='trend'?m.rank>0:m.kind===tab)&&(!chip||(chip==='unc'?m.unc:chip==='fit'?m.fit==='gpu':chip==='new'?justAdded(m):chip==='risk'?true:chip==='have'?state?.have?.[m.name]:chip==='todo'?!owned(m):m.set===chip))&&(!minDl||m.dl30>=minDl)&&(!s||`${m.name} ${m.use} ${m.lic} ${m.cat} ${m.url}`.toLowerCase().includes(s)))}
+/* What you have already: on a drive, on a drive that is not connected, half done, or waiting in the queue */
+let queued=new Set,haveUrls=new Map;
+function ownIndex(){queued=new Set((state?.queue||[]).map(v=>v.Name));haveUrls=new Map;for(const m of models)if(m.kind==='model'&&state?.have?.[m.name]&&state.have[m.name]!=='part')haveUrls.set(m.url,m.name)}
+function ownOf(m){const h=state?.have?.[m.name],w=state?.away?.[m.name];
+  if(h==='done'||h==='packed')return['done','You have this one'+(h==='packed'?', packed':'')];
+  if(queued.has(m.name))return['queue','In the download manager'];
+  if(h)return['half','Part downloaded'];
+  if(w)return['away',`You have this one on ${w}, which is not connected`];
+  const o=haveUrls.get(m.url);return o?['other',`You have another version from the same page: ${o}`]:null}
+const owned=m=>['done','queue','away'].includes(ownOf(m)?.[0]);
+const OWN={done:'M3 8.5l3.2 3.2L13 4.8',queue:'M8 3v9M4 8.5l4 4 4-4',half:'M8 4v4.5l3 2',away:'M3 8.5l3.2 3.2L13 4.8',other:'M4 6h8M4 10h8'};
+function ownIcon(k,t){const n=el('span',{className:'own '+k,title:t}),g=document.createElementNS('http://www.w3.org/2000/svg','svg'),p=document.createElementNS('http://www.w3.org/2000/svg','path');n.setAttribute('role','img');n.setAttribute('aria-label',t);g.setAttribute('viewBox','0 0 16 16');p.setAttribute('d',OWN[k]);g.append(p);n.append(g);return n}
+/* A box that ticks a whole group. What you have already is left out, unless the group holds nothing else. */
+let allBoxes=[];
+function allBox(items,label){const box=el('input',{type:'checkbox'}),todo=()=>{const t=items.filter(m=>!owned(m));return t.length?t:items};box.setAttribute('aria-label','Tick everything in '+label);
+  const show=()=>{const t=todo(),n=t.filter(m=>picked.has(m.no)).length;box.checked=n===t.length;box.indeterminate=n>0&&n<t.length;const skip=items.length-t.length;box.title=(box.checked?`Untick everything in ${label}`:`Tick ${t.length} in ${label}, about ${t.reduce((a,m)=>a+(m.gb==='-'?0:+m.gb),0).toFixed(0)} GB`)+(skip&&!box.checked?`. ${skip} you have or that are in the queue are left out`:'')};
+  box.onchange=()=>{const t=todo(),on=!t.every(m=>picked.has(m.no));if(on)t.forEach(m=>picked.add(m.no));else items.forEach(m=>picked.delete(m.no));
+    for(const c of $$('#list .card')){const i=c.querySelector('input'),v=picked.has(+c.dataset.no);if(i.checked!==v)i.checked=v}counted();const skip=items.length-t.length;say(on?`${t.length} ticked${skip?`. ${skip} left out, because you have them or they are in the queue`:''}.`:`Nothing ticked in ${label}.`)};
+  allBoxes.push(show);return box}
+function detail(m){const p=[];if(m.gb!=='-')p.push(m.gb+' GB');if(m.kind==='model'&&m.dl30>=0)p.push(count(m.dl30)+' a month');p.push(m.kind==='model'?m.lic:m.use);return p.join(', ')}
+function card(m){
+  const box=el('input',{type:'checkbox',checked:picked.has(m.no)});box.setAttribute('aria-label','Tick '+m.name);
+  box.onchange=()=>{if(box.checked){picked.add(m.no);M.fly(c.querySelector('.plate'),$('#download'))}else picked.delete(m.no);counted()};
+  const a=el('a',{href:m.url,target:'_blank',rel:'noopener noreferrer',textContent:m.name});a.dataset.no=m.no;
+  const c=el('div',{className:'card '+(m.rate||'')},box,el('span',{className:'plate'+(m.set==='Core'?' core':''),textContent:m.rank&&tab==='trend'?m.rank:m.name[0].toUpperCase()}),
+    el('span',{className:'text'},a,el('small',{textContent:detail(m)}),el('small',{className:'badge',hidden:true})));
+  if(tab==='trend'&&m.dl30>0){const h=el('span',{className:'heat'});h.style.setProperty('--heat',Math.min(1,Math.log10(m.dl30)/8).toFixed(3));c.append(h)}
+  c.dataset.no=m.no;c.onclick=e=>{if(e.target!==box&&!e.target.closest('a')){box.checked=!box.checked;box.onchange()}};
+  return c}
+const SORT={score:m=>-(m.score??-1),dlall:m=>-m.dlall,dl30:m=>-m.dl30,out:m=>m.out?-Date.parse(m.out):1,gb:m=>m.gb==='-'?1e9:+m.gb,gbd:m=>m.gb==='-'?1:-m.gb,name:m=>m.name.toLowerCase()};
+let limitRows=300;
+function draw(){const old=M.before();render();M.after(old)}
+function render(){
+  const L=visible(),list=$('#list'),by=$('#sort').value,find=$('#q').value.trim();
+  $$('[data-tab]').forEach(b=>b.setAttribute('aria-selected',b.dataset.tab===tab));$$('[data-chip]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.chip===chip));
+  $('#shown').textContent=`${L.length} shown`;list.replaceChildren();allBoxes=[];ownIndex();
+  const P=$('#places');P.hidden=tab!=='trend';
+  if(tab==='trend'){P.replaceChildren(el('span',{textContent:state?.trend?`From Hugging Face and OpenRouter, ${state.trend.date}. More places to look:`:'Press Refresh trending to fetch the list. More places to look:'}),...Object.entries(sites).map(([n,u])=>el('a',{href:u,target:'_blank',rel:'noopener noreferrer',textContent:n})));
+    if(state?.trend?.ollama?.length)P.append(el('span',{textContent:'Popular on Ollama:'}),...state.trend.ollama.slice(0,12).map(n=>el('a',{href:'https://ollama.com/library/'+encodeURIComponent(n),target:'_blank',rel:'noopener noreferrer',textContent:n})))}
+  if(!L.length){list.append(el('p',{className:'empty',textContent:tab==='trend'&&!find&&!chip?'No trending list yet. Press Refresh trending.':chip==='risk'?'Nothing in the list is gone, locked, moved or changed right now.':chip==='new'?'Nothing was added in the last two weeks.':chip==='fit'?'Press Detect GPU, CPU and RAM first, or nothing here fits your card.':'Nothing matches. Clear the search box or choose All.'}));return}
+  const risk=chip==='risk',RISK={gone:0,locked:1,changed:2,moved:3};
+  if(by||tab==='trend'||risk){
+    const f=by?SORT[by]:risk?m=>(state?.have?.[m.name]?10:0)+RISK[m.flag.state]:m=>m.rank,S=L.map(m=>[f(m),m]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0).map(x=>x[1]);
+    const lab=el('label',{className:'allbox'},allBox(S,'this view'),`Tick all ${S.length}`);list.append(lab);
+    list.append(el('div',{className:'cards'},...S.slice(0,limitRows).map(card)));
+    if(S.length>limitRows)list.append(el('p',{},el('button',{textContent:`Show ${Math.min(300,S.length-limitRows)} more`,onclick(){limitRows+=300;draw()}})));
+  }else{
+    const G=new Map;for(const m of L){if(!G.has(m.cat))G.set(m.cat,[]);G.get(m.cat).push(m)}
+    let first=true;
+    for(const [cat,items] of G){
+      const isOpen=!!find||open.has(cat)||(first&&!store.get('open',null));first=false;
+      const head=el('button',{},(isOpen?'− ':'+ ')+(t=>t[0].toUpperCase()+t.slice(1))(cat.replace(/^(Software|Knowledge): /,''))+' ',el('span',{textContent:items.length}));head.setAttribute('aria-expanded',isOpen);head.dataset.cat='c'+cat;
+      head.onclick=()=>{isOpen?open.delete(cat):open.add(cat);store.set('open',[...open]);draw()};
+      list.append(el('section',{className:'group'},el('div',{className:'gh'},allBox(items,cat.replace(/^(Software|Knowledge): /,'')),head),isOpen?el('div',{className:'cards'},...items.map(card)):null))}}
+  $('#expand').textContent=[...new Set(L.map(m=>m.cat))].every(c=>open.has(c))?'Close all':'Open all';$('#expand').hidden=!!by||tab==='trend'||chip==='risk';marks()}
+function marks(){ownIndex();allBoxes.forEach(f=>f());for(const c of $$('#list .card')){const m=byNo.get(+c.dataset.no),o=m&&ownOf(m),pl=c.querySelector('.plate'),was=pl.querySelector('.own');if((was?.title||'')!==(o?.[1]||'')||(was&&o&&!was.classList.contains(o[0]))){was?.remove();if(o)pl.append(ownIcon(...o))}const h=state?.have?.[m?.name],g=m?.flag,b=c.querySelector('.badge');const w=state?.away?.[m?.name],two=state?.copies?.includes(m?.name);b.hidden=!h&&!g&&!w;b.className='badge'+(g?' '+g.state:h==='part'?' part':'');b.textContent=[g?g.text:'',h==='done'?'Downloaded'+(two?', two copies':''):h==='packed'?'Downloaded, packed'+(two?', two copies':''):h?'Part downloaded':w?`On ${w}, not connected`:g&&live?'You have no copy':''].filter(Boolean).join('. ')}}
+let byNo=new Map;const index=()=>{byNo=new Map(models.map(m=>[m.no,m]))};index();
+/* Will it fit? The app gives every waiting and ticked item to the drive it would go to, and says what is free there. */
+let room=null,roomT,roomAt=0,noFit=new Set;
+async function roomLook(){if(!live)return;roomAt=Date.now();const sent=[...picked];
+  if(!sent.length&&!state?.queue?.length){room=null;return roomDraw()}
+  try{const r=await api('/api/room',{nos:sent});if(sent.length===picked.size)room=r;noFit=new Set(r.over);roomDraw()}catch{}}
+function roomRow(d,all){const need=d.queue+(all?d.ticked:0),short=all?d.short:d.shortQueue,known=d.free!=null,w=n=>`${Math.min(100,100*n/Math.max(d.free||1,need,1))}%`;
+  const q=el('i',{className:'q'}),t=el('i',{className:'t'});q.style.width=w(d.queue);t.style.width=w(all?d.ticked:0);
+  return el('div',{className:'d'+(short?' bad':'')},el('b',{textContent:!known?`Free space on ${d.drive} not known`:short?`Not enough room on ${d.drive} (${size(short)} short)`:`Fits on ${d.drive}`}),known?el('div',{className:'gauge'},q,t):null,
+    el('span',{textContent:`Needs ${size(need)}${known?`, free ${size(d.free)}`:''}.${all&&d.queue&&d.ticked?` Queue ${size(d.queue)}, ticked ${size(d.ticked)}.`:''}${d.unknown?` Plus ${d.unknown} of unknown size.`:''}`}))}
+function roomDraw(){for(const [id,all] of [['#room',true],['#dm-room',false]]){const n=$(id),R=(room?.drives||[]).filter(d=>all?(picked.size||d.short):d.queue||d.unknown).sort((a,b)=>b.short-a.short);n.replaceChildren(...R.map(d=>roomRow(d,all)));n.hidden=!R.length}}
+function counted(){allBoxes.forEach(f=>f());let gb=0;for(const n of picked){const m=byNo.get(n);if(m&&m.gb!=='-')gb+=+m.gb}
+  $('#count').textContent=picked.size?`${picked.size} ticked, about ${gb.toFixed(1)} GB.`:'Nothing ticked.';if(counted.key!==(counted.key=[...picked].join())){clearTimeout(roomT);roomT=setTimeout(roomLook,180)}$('#download').classList.toggle('ready',live&&picked.size>0);if(picked.size!==counted.was){if(counted.was!=null)M.hit($('#count'),1.12);counted.was=picked.size}}
+
+/* ---------- hover box ---------- */
+const tip=$('#tip');let tipTimer;
+function showTip(a){
+  const m=byNo.get(+a.dataset.no);if(!m)return;const app=/^https:\/\/github\.com/.test(m.url),row=(k,v)=>v?[el('dt',{textContent:k}),el('dd',{textContent:v})]:[];
+  tip.replaceChildren(el('b',{textContent:m.name}));
+  if(m.score!=null)tip.append(el('div',{className:'score '+m.thumb},thumb(m.thumb),el('strong',{textContent:m.score+'%'}),el('span',{textContent:{up:'Community score: well liked',middle:'Community score: mixed or modest',down:'Community score: few likes'}[m.thumb]})));
+  tip.append(el('dl',{},...row('Total downloads',m.dlall>=0?m.dlall.toLocaleString():m.kind==='knowledge'?'':'Not counted'),...row('Last 30 days',m.dl30>=0?m.dl30.toLocaleString():''),...row(app?'Stars':'Likes',m.likes>=0?m.likes.toLocaleString():''),
+    ...row(m.kind==='software'?'Latest release':'Released',m.out?(m.out==='2022-03-02'?'Before Mar 2022':day(m.out)):m.kind==='knowledge'?'':'Not known'),...row('Size',m.gb!=='-'?m.gb+' GB':''),...row('Made by',m.by),...row('Licence',m.lic)));
+  if(m.speed)tip.append(el('p',{textContent:`Tried on this PC: ${m.speed} tokens a second.`}));
+  if(m.flag)tip.append(el('p',{textContent:`${m.flag.text}, seen ${day(m.flag.since)}. ${m.flag.note}`}));
+  if(m.why)tip.append(el('p',{textContent:m.why}));
+  if(m.score!=null)tip.append(el('p',{textContent:m.fresh?'New this month, so there has been little time to collect likes.':`Worked out from ${app?'stars':'likes'} and downloads. There are no written reviews to count.`}));
+  if(m.score!=null)M.countUp(tip.querySelector('strong'),m.score,'%');
+  tip.hidden=false;const r=a.getBoundingClientRect(),t={width:tip.offsetWidth,height:tip.offsetHeight};
+  tip.style.left=Math.max(8,Math.min(r.left,innerWidth-t.width-8))+'px';tip.style.top=(r.bottom+t.height+10<innerHeight?r.bottom+8:Math.max(8,r.top-t.height-8))+'px'}
+const hideTip=()=>{clearTimeout(tipTimer);tip.hidden=true};
+$('#list').addEventListener('mouseover',e=>{const a=e.target.closest('a[data-no]');if(a){clearTimeout(tipTimer);tipTimer=setTimeout(()=>showTip(a),180)}});
+$('#list').addEventListener('mouseout',e=>{if(e.target.closest('a[data-no]'))hideTip()});
+$('#list').addEventListener('focusin',e=>{const a=e.target.closest('a[data-no]');if(a&&a.matches(':focus-visible'))showTip(a)});$('#list').addEventListener('focusout',hideTip);$('#main').addEventListener('scroll',hideTip,{passive:true});
+
+/* ---------- download manager ---------- */
+const iconButton=(d,label,fn)=>{const b=el('button',{className:'icon',onclick:fn},svg(d));b.setAttribute('aria-label',label);b.title=label;return b};
+$('#dm-close').append(svg(ICON.x));
+const STATE={active:'Downloading',finishing:'Finishing',pausing:'Pausing…',next:'Next in line',waiting:'Waiting',paused:'Paused',failed:'Stopped after errors',packing:'Packing'};
+const rowOf=new Map;
+function nums(v){const n=el('div',{className:'nums'}),put=(k,t)=>t&&n.append(el('span',{},el('i',{textContent:k}),t));
+  put('Done',v.Total>0?`${size(v.Done)} of ${size(v.Total)}`:v.Done>0?size(v.Done):'');put('Left to download',v.Total>v.Done?size(v.Total-v.Done):'');put('Speed',v.Rate>0?size(v.Rate)+'/s':v.State==='active'?'…':'');put('Time left',left(v.Left));if(v.Est>0){put('Estimated speed',size(v.Est)+'/s');put('Would take',left(v.EstLeft));n.title='Estimate: '+v.EstWhy}else if(v.EstWhy)put('Estimated speed',v.EstWhy);return n}
+/* The separate files of an item. Asked for when it is opened, and again every two seconds only while it is running. */
+const partsOpen=new Set,partsOf=new Map;let partsAt=0,partsAll=false,partsBusy=false;const PART={done:'finished',part:'part downloaded',active:'downloading',checking:'checking',joining:'joining'};
+async function partsLook(){if(partsBusy||!live||!partsOpen.size)return;const Q=state?.queue||[],live2=['active','finishing','pausing'],want=Q.filter(v=>v.State!=='packing'&&partsOpen.has(v.Name)&&(!partsOf.get(v.Name)?.known||live2.includes(v.State)||partsOf.get(v.Name).was!==v.State)).slice(0,200);if(!want.length)return;partsBusy=true;partsAt=Date.now();
+  try{const r=await api('/api/parts',{names:want.map(v=>v.Name)});for(const p of r.items){p.was=want.find(v=>v.Name===p.name)?.State;partsOf.set(p.name,p)}drawDm()}catch{}finally{partsBusy=false}}
+function partsDraw(box,name){const p=partsOf.get(name),k=p?JSON.stringify(p):'';if(box.key===k&&box.firstChild)return;box.key=k;if(!p?.known)return box.replaceChildren(el('div',{},el('span',{textContent:'Looking up the files…'})));if(p.error)return box.replaceChildren(el('div',{},el('span',{textContent:'The files could not be looked up: '+p.error})));const at=box.scrollTop;
+  box.replaceChildren(...p.files.slice(0,500).map(f=>el('div',{className:f.state},el('span',{textContent:f.name}),el('span',{textContent:size(f.size)+(PART[f.state]?', '+PART[f.state]:'')+(['part','active'].includes(f.state)&&f.size?` ${(100*f.have/f.size).toFixed(0)}%`:'')}))),...(p.count>500?[el('div',{},el('span',{textContent:`and ${p.count-500} more`}))]:[]));box.scrollTop=at}
+const partsToggle=n=>{partsOpen.delete(n)||partsOpen.add(n);partsAt=0;drawDm();partsLook()};const partsEvery=()=>{partsAll=!partsAll;partsOpen.clear();if(partsAll){for(const v of state?.queue||[])partsOpen.add(v.Name);if($('#dm').hidden)showDm(true)}drawDm();partsLook()};
+const estimate=()=>act('estimate'),sortSize=()=>act('sort',{value:'size'});
+const pct=v=>v.Total>0?Math.min(100,100*v.Done/v.Total):0;
+const finRow=f=>{const k=f.at+f.name+f.result;let r=finRow.all.get(k);if(!r){r=el('div',{className:'fin'},el('span',{textContent:`${f.at}  ${f.name}${f.result==='ok'?'':' (skipped)'}${f.size?', '+size(f.size):''}`}),f.result==='ok'?iconButton(ICON.folder,'Move it to another folder',e=>rowMenu(f.name,e)):null,f.result==='ok'&&!solo?el('button',{textContent:'Verify',onclick:()=>openSums(f.name)}):null);if(f.result==='ok')r.oncontextmenu=e=>rowMenu(f.name,e);finRow.all.set(k,r)}return r};finRow.all=new Map;
+function drawDm(){
+  const all=state?.queue||[],packs=all.filter(v=>v.State==='packing'),Q=all.filter(v=>v.State!=='packing'),rows=$('#rows'),act1=Q.filter(v=>v.State==='active'||v.State==='pausing'),fins=Q.filter(v=>v.State==='finishing'),rest=Q.filter(v=>!act1.includes(v)&&!fins.includes(v));
+  const running=!!state?.going;$('#dm-all').textContent=running?'Pause all':'Start all';$('#pause').textContent=running?'Pause all':'Continue all';$('#dm-all').disabled=$('#pause').disabled=!live||!Q.length;$('#dm-rest').textContent=state?.rest==='playrest'?'Continue the rest':'Pause the rest';$('#dm-rest').disabled=!live||!state?.rest;
+  const rate=act1.reduce((a,v)=>a+v.Rate,0),done=Q.reduce((a,v)=>a+v.Done,0),total=Q.reduce((a,v)=>a+v.Total,0);
+  $('#dm-total').textContent=Q.length?`${act1.length} running, ${fins.length?fins.length+' finishing, ':''}${rest.length} in the queue. ${size(done)} of ${size(total)}, ${size(Math.max(0,total-done))} to go${rate>0?`, ${size(rate)}/s, ${left((total-done)/rate)||'…'} left`:''}.${state.net?.length?' '+state.net.join(' '):''}${state.peek?.text?' '+state.peek.text:''}`:'';
+  const pk=state?.peek||{};$('#dm-est').textContent=pk.all?`Stop the test (${pk.done} of ${pk.all})`:'Estimate speeds';$('#dm-size').textContent=`Sort by size: ${pk.sizeDown?'largest':'smallest'} first`;$('#dm-files').textContent=partsAll?'Hide all files':'Show all files';for(const id of ['est','size','files'])$('#dm-'+id).disabled=!live||!Q.length;$('#dm-fast').disabled=!live||!pk.known;if(partsOpen.size&&Date.now()-partsAt>2000)partsLook();
+  const bar=$('#dm-bar');bar.hidden=!Q.length;bar.value=total?100*done/total:0;
+  const badge=Q.length?`Download manager (${Q.length})`:'Download manager';if($('#open-dm').textContent!==badge)$('#open-dm').textContent=badge;
+  if(solo)document.title=act1.length?`${pct(act1[0]).toFixed(0)}% ${act1[0].Name}`:'Download manager';
+  if($('#dm').hidden)return;
+  const oldRows=M.rowsBefore();const want=[];
+  const section=(title,items,empty)=>{want.push(el('h3',{textContent:title}));if(!items.length&&empty)want.push(el('p',{className:'empty',textContent:empty}));
+    for(const v of items){
+      let r=rowOf.get(v.Name);
+      if(!r){const toggle=iconButton(ICON.pause,'Pause',()=>act(r.dataset.on==='1'?'pause':'play',{name:v.Name}));
+        r=el('div',{},el('div',{className:'line'},el('b',{textContent:v.Name,title:v.Name}),el('span',{className:'state'}),toggle,iconButton(ICON.folder,'Change where it goes',e=>rowMenu(v.Name,e)),iconButton(ICON.up,'Move to the front',()=>act('top',{name:v.Name})),iconButton(ICON.x,'Remove from here',()=>act('remove',{name:v.Name}))),el('div',{className:'track'},el('progress',{max:100})),el('div',{className:'body'}),el('div',{className:'files'}),el('button',{className:'partsgo',onclick:()=>partsToggle(v.Name)}),el('div',{className:'parts',tabIndex:0,role:'region',hidden:true}));r.querySelector('.parts').setAttribute('aria-label','Files of '+v.Name);
+        r.querySelector('progress').setAttribute('aria-label','Progress of '+v.Name);r.toggle=toggle;r.oncontextmenu=e=>rowMenu(v.Name,e);rowOf.set(v.Name,r)}
+      r.className='dl '+v.State;r.querySelectorAll('button').forEach((b,i)=>b.hidden=v.State==='packing'&&i<3);const on=['active','finishing','waiting','next'].includes(v.State);
+      if(r.dataset.on!==(on?'1':'0')){r.dataset.on=on?'1':'0';r.toggle.replaceChildren(svg(on?ICON.pause:ICON.play));const t=on?'Pause this download':'Continue this download';r.toggle.setAttribute('aria-label',t);r.toggle.title=t}
+      r.toggle.disabled=v.State==='pausing'||!live;
+      r.querySelector('.state').textContent=(v.Note&&(v.State==='active'||v.State==='finishing')?v.Note:(STATE[v.State]||v.State)+(/^was slow/.test(v.Note)?', '+v.Note:''))+(v.Dest?`. Goes to ${v.Dest}`:'');if(noFit.has(v.Name))r.querySelector('.state').prepend(el('span',{className:'nofit',textContent:'Will not fit. '}));
+      r.querySelector('progress').value=pct(v);const track=r.querySelector('.track');track.classList.toggle('run',v.State==='active'||v.State==='finishing'||v.State==='packing');track.style.setProperty('--w',pct(v)+'%');r.querySelector('.body').replaceChildren(nums(v));
+      const files=r.querySelector('.files'),F=v.Files.filter(f=>f.State!=='done'),fin=v.Files.length-F.length;files.hidden=!F.length&&!fin;
+      files.replaceChildren(...F.map(f=>el('div',{},el('div',{className:'name',textContent:f.Name,title:f.Name}),el('progress',{max:100,value:pct(f)}),f.State==='checking'?el('span',{textContent:`Checking the finished file, ${pct(f).toFixed(0)}%`}):f.State==='joining'?el('span',{textContent:`Downloaded. Joining the pieces into one file, ${pct(f).toFixed(0)}%${f.Left?`, ${left(f.Left)} left`:''}. Pausing starts this step again.`}):f.State==='packing'?el('span',{textContent:`Packing, about ${pct(f).toFixed(0)}%`}):nums({...f,State:'file'}))),...(fin?[el('div',{textContent:`${fin} file${fin>1?'s':''} finished`})]:[]));
+      const go=r.querySelector('.partsgo'),pb=r.querySelector('.parts'),po=partsOpen.has(v.Name)&&v.State!=='packing',cnt=partsOf.get(v.Name)?.count||v.Count;go.hidden=v.State==='packing';const gt=po?'Hide files':cnt?`Show files (${cnt})`:'Show files';if(go.textContent!==gt)go.textContent=gt;go.setAttribute('aria-expanded',po);pb.hidden=!po;if(po){partsDraw(pb,v.Name);files.lastChild&&fin&&files.lastChild.remove()}
+      want.push(r)}};
+  if(act1.length||rest.length||fins.length){section('Downloading now',act1,!rest.length?'Everything is downloaded.':running?'Starting the next one…':'On hold. Press Start all.');if(fins.length)section('Finishing (joining, checking, moving)',fins);if(rest.length)section('Queue',rest)}
+  else want.push(el('p',{className:'empty',textContent:'The queue is empty. Tick something in the list and press Download selected.'}));
+  if(packs.length)section('Packing in the background',packs);
+  if(state?.finished?.length){want.push(el('h3',{textContent:'Finished in this session'}));for(const f of state.finished)want.push(finRow(f))}
+  for(const n of [...rowOf.keys()])if(!all.some(v=>v.Name===n))rowOf.delete(n);
+  // Only touch the page where something really changed, so the keyboard focus stays on the button you are using.
+  want.forEach((n,i)=>{const old=rows.children[i];if(old===n)return;const kept=x=>x.classList.contains('dl')||x.classList.contains('fin');if(old&&!kept(old)&&!kept(n)&&old.isEqualNode(n))return;old?rows.insertBefore(n,old):rows.append(n);if(old&&!kept(old))old.remove()});
+  while(rows.children.length>want.length)rows.lastChild.remove();M.rowsAfter(oldRows)}
+const showDm=on=>{$('#dm').hidden=!on;if(on)drawDm()};
+let popped=null;
+$('#dm-pop').onclick=()=>{popped=window.open(location.pathname+'?manager#key='+key,'aimd-manager','popup,width=640,height=720');if(popped)showDm(false);else say('Your browser blocked the window. Allow pop-ups for this page.')};
+/* The manager in a window of its own holds a lock for as long as it is open, so the page always knows, also after a reload. */
+const DMLOCK='aimd-manager-window',dmChannel=window.BroadcastChannel?new BroadcastChannel(DMLOCK):null;
+if(solo){navigator.locks?.request(DMLOCK,{mode:'shared'},()=>new Promise(()=>{}));dmChannel?.postMessage('open');if(dmChannel)dmChannel.onmessage=e=>{if(e.data==='show')window.focus()}}
+else if(dmChannel)dmChannel.onmessage=e=>{if(e.data==='open')showDm(false)};
+const ownWindow=async()=>{if(popped&&!popped.closed)return true;try{return(await navigator.locks.query()).held.some(l=>l.name===DMLOCK)}catch{return false}};
+async function afterAdd(){const how=state?.dmAfter||'auto',own=await ownWindow();if(how==='never'||own&&how==='auto')return say(own?'Added. The download manager is open in its own window.':'Added to the download manager.');showDm(true)}
+async function toggleDm(){if(!$('#dm').hidden)return showDm(false);if(await ownWindow()){if(popped&&!popped.closed)popped.focus();else dmChannel?.postMessage('show');return say('The download manager is open in its own window.')}showDm(true)}
+$('#dm-est').onclick=estimate;$('#dm-size').onclick=sortSize;$('#dm-fast').onclick=()=>act('sort',{value:'fast'});$('#dm-files').onclick=partsEvery;$('#open-dm').onclick=toggleDm;$('#dm-close').onclick=()=>solo?window.close():showDm(false);
+const pauseRest=()=>state?.rest&&act(state.rest);$('#dm-rest').onclick=pauseRest;const pauseAll=()=>act(state?.going?'pauseall':'playall');$('#dm-all').onclick=$('#pause').onclick=pauseAll;
+
+/* ---------- questions ---------- */
+const ask=$('#ask');let asking='',answered='';
+function question({title='Question',text,value='',secure=false,yesno=false,recent=''}){return new Promise(done=>{
+  ask.querySelector('h2').textContent=title;$('#ask-text').textContent=text;const i=$('#ask-in');i.type=secure?'password':'text';i.value=value;i.hidden=yesno;const r=$('#recent');r.hidden=!recent;r.textContent=recent;
+  $('#ask-yes').textContent=yesno?'Yes':'OK';$('#ask-no').textContent=yesno?'No':'Cancel';ask.returnValue='';
+  ask.onclose=()=>done(ask.returnValue==='yes'?(yesno?'y':i.value):null);ask.showModal();r.scrollTop=r.scrollHeight;(yesno?$('#ask-yes'):i).focus()})}
+// Enter means OK, also when the Cancel button comes first in the form
+ask.querySelector('form').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='ask-in'){e.preventDefault();ask.close('yes')}});
+async function programAsk(a){
+  if(asking===a.id||answered===a.id||ask.open)return;asking=answered=a.id;const yesno=/\[(y\/N|Y\/n)\]/.test(a.prompt);
+  const text=a.prompt.replace(/\s*\[(y\/N|Y\/n)\]/,'').replace(/\s*\((suggested|1-)[^)]*\)/,'');
+  const r=await question({text:a.default?`${text}\nThe suggestion for this PC is filled in.`:text,value:a.default||'',secure:a.secure,yesno,recent:logLines.slice(-60).join('\n')});
+  asking='';await act('answer',{id:a.id,text:r===null?(yesno?'n':''):r})}
+
+/* ---------- live meters ---------- */
+const past={},LEVEL=p=>p>=90?'--bad':p>=75?'--warn':'--good';let shape='';
+function drawMeters(){
+  const L=state?.meters||[],boxes=[$('#meters'),$('#pc-live')];for(const b of boxes)b.hidden=!L.length;
+  for(const m of L){(past[m.id]??=[]).push(m.percent);if(past[m.id].length>60)past[m.id].shift()}
+  const s=L.map(m=>m.id).join();if(s!==shape){shape=s;boxes.forEach((b,i)=>b.replaceChildren(...L.map(m=>{const g=el('div',{className:'gauge'},el('div',{className:'line'},el('b',{textContent:m.name}),el('span')),i?el('canvas'):el('div',{className:'bar7'},el('i')));g.dataset.id=m.id;return g})))}
+  for(const m of L){const col=`var(${LEVEL(m.percent)})`;for(const g of $$(`.gauge[data-id="${m.id}"]`)){g.querySelector('span').textContent=m.text;const i=g.querySelector('i');if(i){i.style.setProperty('--v',m.percent/100);i.style.setProperty('--c',col)}}}
+  if(!pc.open)return;const css=getComputedStyle(document.documentElement);
+  for(const c of $$('#pc-live canvas')){const h=44,w=c.clientWidth,D=Math.min(devicePixelRatio||1,2),P=past[c.parentNode.dataset.id];if(!w)continue;c.setAttribute('aria-hidden','true');c.width=w*D;c.height=h*D;const x=c.getContext('2d');x.scale(D,D);
+    const col=css.getPropertyValue(LEVEL(P.at(-1))).trim(),X=i=>w-(P.length-1-i)*w/59,Y=v=>h-2-(h-5)*v/100;x.beginPath();P.forEach((v,i)=>i?x.lineTo(X(i),Y(v)):x.moveTo(X(i),Y(v)));x.strokeStyle=col;x.lineWidth=1.8;x.lineJoin='round';x.stroke();
+    const f=x.createLinearGradient(0,0,0,h);f.addColorStop(0,col+'66');f.addColorStop(1,col+'00');x.lineTo(w,h);x.lineTo(X(0),h);x.fillStyle=f;x.fill()}}
+
+/* ---------- my PC ---------- */
+const pc=$('#pc');let pcKey='';
+function drawPc(){
+  if(!pc.open)return;const busy=state?.job?.mode==='hw',S=state?.pc||[];$('#pc-status').classList.toggle('busy',busy);
+  $('#pc-status').textContent=busy?'Reading your graphics card, processor and memory…':S.length?'':'Nothing read yet. Press Read again.';if(busy)return;
+  const k=JSON.stringify(S)+version;if(k===pcKey)return;pcKey=k;
+  $('#pc-parts').replaceChildren(...S.filter(s=>s.lines.length).map((s,i)=>{const n=el('section',{className:'part '+s.id},el('h3',{textContent:s.title}),...s.lines.map(t=>el('p',{textContent:t})));n.style.setProperty('--n',i);
+    return n}));
+  const C={green:0,yellow:0,red:0};for(const m of models)if(C[m.rate]!=null)C[m.rate]++;const all=C.green+C.yellow+C.red;$('#pc-fit').hidden=!all;$('#pc-show').hidden=!C.green;
+  for(const c in C)$('.stack .'+c).style.setProperty('--v',C[c]);
+  $('#pc-count').replaceChildren(...[['green','up','run well'],['yellow','middle','slower'],['red','down','too big, or no room on the drive']].map(([c,k,t])=>el('span',{},el('b',{className:k,textContent:C[c]}),' '+t)))}
+async function openPc(again){if(!pc.open)pc.showModal();pcKey='';drawPc();if(again===true||!state?.pc?.length)if(state?.job?.mode!=='hw')await act('hw')}
+$('#pc-open').onclick=()=>openPc();$('#pc-again').onclick=()=>openPc(true);$('#pc-close').onclick=()=>pc.close();$('#pc-hand').onclick=()=>{pc.close();$('#memory').click()};$('#pc-show').onclick=()=>{pc.close();setTab('model');chip='fit';draw()};
+
+/* ---------- checksums ---------- */
+const sums=$('#sums');let checkNo=null,checking=false,files=[],listedFor='',wantList='';
+const WORD={match:'Matches',bad:'Does not match',missing:'Missing',none:'Not listed',away:'Listed by the publisher'},TYPE=t=>t==='GIT'?'Git SHA-1':t.replace(/^SHA/,'SHA-');
+const verdict=(t,busy=false,cls='')=>{const n=$('#sum-status');n.textContent=t;n.className=cls;n.classList.toggle('busy',busy)};
+async function openSums(name){
+  const n=picked.size;$('#sum-ticked').disabled=!n;$('#sum-ticked').textContent=n?`Check all ${n} ticked`:'Nothing ticked';$('#sum-rows').replaceChildren();verdict('');$('#sum-want').value='';if(!sums.open)sums.showModal();
+  try{files=(await api('/api/files')).downloads}catch(e){files=[];say(e.message)}
+  const want=typeof name==='string'?name:files.find(d=>picked.has(models.find(m=>m.name===d.name)?.no))?.name;
+  $('#sum-pick').replaceChildren(...files.map((d,i)=>{const g=el('optgroup',{label:d.name});g.append(...d.files.map((f,k)=>el('option',{value:i+' '+k,textContent:`${d.name}: ${f.path} (${size(f.size)})`,selected:d.name===want&&k===0})));return g}),el('option',{value:'other',textContent:'Another file on this PC'}));chosen()}
+const file=()=>{const v=$('#sum-pick').value;if(!v||v==='other')return null;const [i,k]=v.split(' ');return {name:files[i].name,...files[i].files[k]}};
+async function chosen(){
+  const f=file();$('#sum-other').hidden=!!f;$('#sum-list').replaceChildren();$('#sum-paste').checked=true;$('#sum-rows').replaceChildren();verdict('');wantList='';
+  if(!f){$('#sum-hint').textContent=files.length?'Paste the checksum that the publisher shows.':'No finished downloads yet. You can check any other file: name it above and paste its checksum.';return}
+  if(listedFor===f.name&&state.listed?.name===f.name)return choices();
+  wantList=f.name;$('#sum-hint').textContent="Reading the publisher's list…";if(!await act('listed',{name:f.name})&&wantList===f.name){wantList='';$('#sum-hint').textContent=$('#toast').textContent}}
+function choices(){const f=file(),L=state.listed;if(!f||L?.name!==f.name)return;listedFor=f.name;wantList='';const S=L.rows.filter(r=>r.file===f.path).flatMap(r=>r.listed);
+  $('#sum-hint').textContent=S.length?'Listed by the publisher right now:':L.note||'The publisher lists no checksum for this file. Paste one if you have it.';
+  $('#sum-list').replaceChildren(...S.map((l,i)=>{const r=el('input',{type:'radio',name:'sum',value:i,checked:i===0});r.sum=l;const n=el('label',{className:'pick'},r,el('span',{},`${TYPE(l.type)}, ${l.site}`,el('code',{textContent:l.value})));n.style.setProperty('--n',i);return n}))}
+async function run(body){$('#sum-rows').replaceChildren();checking=true;verdict('Checking…',true);if(!await act('checksum',body)){checking=false;verdict($('#toast').textContent)}}
+function verifyOne(){const f=file(),path=f?f.full:$('#sum-file').value.trim(),l=$('input[name=sum]:checked')?.sum,v=l?l.value:$('#sum-want').value.trim();
+  if(!path)return $('#sum-file').focus();if(!v){verdict('Pick a listed checksum, or paste one.');return $('#sum-want').focus()}run({file:path,expected:v,type:l?.type||'',site:l?.site||''})}
+const twin=(k,v,other)=>[el('dt',{textContent:k}),el('dd',{},...[...v].map((c,i)=>{const n=el('span',{textContent:c,className:c===other[i]?'same':'diff'});n.style.setProperty('--n',i);return n}))];
+function showSums(){
+  if(wantList&&state.listed?.name===wantList)choices();
+  const c=state.check;if(checking&&state.job?.status)verdict(state.job.status,true);if(!c||c.no===checkNo)return;const first=checkNo===null;checkNo=c.no;if(first&&!checking)return;checking=false;
+  const bad=c.rows.filter(r=>r.state==='bad'||r.state==='missing').length,ok=c.rows.filter(r=>r.state==='match').length;
+  verdict(!c.rows.length?c.note||'Stopped.':c.one?{match:'Match',bad:'No match. Do not use this file; download it again.',none:'Nothing to compare with'}[c.rows[0].state]:`${ok} of ${c.rows.length} match${bad?`, ${bad} do not. Do not use those files; download them again.`:'.'}`,false,bad?'bad big':ok?'match big':'');
+  if(ok&&!bad){const [x,y]=M.mid($('#sum-status'));setTimeout(()=>M.burst(x,y,36),c.one?700:350)}
+  $('#sum-rows').replaceChildren(...c.rows.map((r,i)=>{const n=el('div',{className:'sum'},el('b',{textContent:r.file}),el('div',{className:r.state,textContent:c.one?r.note:`${WORD[r.state]}. ${r.note}`}),
+    el('dl',{},...(r.yours?[...twin('Yours',r.yours,r.listed[0].value),...twin(r.listed[0].site?'Listed':'Pasted',r.listed[0].value,r.yours)]:[]),...[['Your MD5',r.md5],['Your SHA-256',r.sha256],...(r.yours?[]:r.listed.map(l=>['Listed '+TYPE(l.type),l.value]))].filter(x=>x[1]&&x[1]!==r.yours).flatMap(([k,v])=>[el('dt',{textContent:k}),el('dd',{textContent:v})])));n.style.setProperty('--n',i);return n}));
+  $('#sum-status').scrollIntoView({block:'nearest',behavior:M.on()?'smooth':'auto'})}
+async function browse(path){let v;try{v=await api('/api/browse',{path})}catch(e){return say(e.message)}
+  const box=$('#sum-folder'),go=(t,p)=>el('button',{textContent:t,onclick:()=>browse(p)}),join=n=>v.path.replace(/[\\/]$/,'')+(v.path.includes('\\')?'\\':'/')+n;box.hidden=false;
+  box.replaceChildren(el('div',{className:'bar'},...v.drives.map(d=>go(d,d)),el('span',{textContent:v.path})),...(v.parent?[go('Up one folder',v.parent)]:[]),...v.folders.map(n=>go(n+(v.path.includes('\\')?'\\':'/'),join(n))),...v.files.map(f=>el('button',{className:'afile',textContent:`${f.name} (${size(f.size)})`,onclick(){$('#sum-file').value=f.full;box.hidden=true;$('#sum-want').focus()}})));box.scrollTop=0}
+$('#sums-open').onclick=openSums;$('#sum-pick').onchange=chosen;$('#sum-ticked').onclick=()=>run({nos:ticked()});$('#sum-one').onclick=verifyOne;$('#sum-close').onclick=()=>sums.close();$('#sum-browse').onclick=()=>$('#sum-folder').hidden?browse(''):$('#sum-folder').hidden=true;$('#sum-want').oninput=()=>$('#sum-paste').checked=true;
+
+/* ---------- folders ---------- */
+const dirs=$('#dirs'),fold=$('#fold'),menu=$('#menu');let dirsAsked=false,foldDone=null;
+async function foldGo(path){$('#fold-error').textContent='';let v;try{v=await api('/api/browse',{path})}catch(e){if(!path)return $('#fold-error').textContent=e.message;$('#fold-error').textContent=`${path} is not there yet. Choose this folder makes it.`;if(!$('#fold-list').children.length)foldGo('').then(()=>$('#fold-path').value=path);return}
+  const win=v.path.includes('\\'),join=n=>v.path.replace(/[\\/]$/,'')+(win?'\\':'/')+n;$('#fold-path').value=v.path;$('#fold-drives').replaceChildren(...v.drives.map(d=>el('button',{textContent:d,onclick:()=>foldGo(d)})));
+  $('#fold-list').replaceChildren(...(v.parent?[el('button',{textContent:'↑ Up one folder',onclick:()=>foldGo(v.parent)})]:[]),...v.folders.map(n=>el('button',{textContent:n,onclick:()=>foldGo(join(n))})),...(v.folders.length?[]:[el('p',{className:'hint',textContent:'No folders in here.'})]));$('#fold-list').scrollTop=0}
+function pickFolder(title,start){return new Promise(done=>{foldDone=done;$('#fold-title').textContent=title;$('#fold-list').replaceChildren();$('#fold-path').value=start||'';fold.returnValue='';fold.onclose=()=>{done(fold.returnValue==='yes'?$('#fold-path').value.trim():null)};fold.showModal();foldGo(start||'')})}
+$('#fold-go').onclick=()=>foldGo($('#fold-path').value.trim());$('#fold-path').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();foldGo(e.target.value.trim())}};$('#fold-no').onclick=()=>fold.close();$('#fold-yes').onclick=()=>{if($('#fold-path').value.trim())fold.close('yes')};
+async function openDirs(){if(!live)return say('Open Start Web Page to use this.');let c;try{c=await api('/api/folders')}catch(e){return say(e.message)}
+  $('#dirs-done').value=c.done;$('#dirs-temp').value=c.temp;$('#dirs-same').checked=!c.temp;$('#dirs-other').checked=!!c.temp;$('#dirs-ask').checked=c.ask;$('#dirs-error').textContent='';
+  const n=$('#dirs-note');n.textContent=c.lost?`Your last folder ${c.lost} is not available right now. Connect the drive, or choose another folder.`:c.running?'Downloads are running already. They finish where they started; your choice counts from the next one on.':'';n.hidden=!n.textContent;
+  const row=(id,key,then)=>$(id).replaceChildren(...c.drives.map(d=>el('button',{textContent:`${d.name.replace(/\\$/,'')}${d.label?' '+d.label:''}, ${size(d.free)} free`,title:d[key],onclick:()=>then(d[key])})));row('#dirs-done-drives','done',p=>$('#dirs-done').value=p);row('#dirs-temp-drives','temp',p=>{$('#dirs-temp').value=p;$('#dirs-other').checked=true});
+  if(!dirs.open)dirs.showModal();$('#dirs-use').focus()}
+$('#dirs-temp').oninput=()=>$('#dirs-other').checked=true;
+$('#dirs-done-browse').onclick=async()=>{const p=await pickFolder('Folder for completed downloads',$('#dirs-done').value);if(p)$('#dirs-done').value=p};
+$('#dirs-temp-browse').onclick=async()=>{const p=await pickFolder('Folder for unfinished downloads',$('#dirs-temp').value);if(p){$('#dirs-temp').value=p;$('#dirs-other').checked=true}};
+$('#dirs-use').onclick=async()=>{const other=$('#dirs-other').checked,temp=other?$('#dirs-temp').value.trim():'';if(other&&!temp)return $('#dirs-error').textContent='Choose a folder for unfinished downloads, or keep them in the same folder.';
+  try{const r=await api('/api/do',{op:'folders',done:$('#dirs-done').value,temp,ask:$('#dirs-ask').checked});dirs.returnValue='';dirs.close('used');say(r.message);poke()}catch(e){$('#dirs-error').textContent=e.message}};
+$('#dirs-keep').onclick=()=>dirs.close();dirs.addEventListener('close',()=>{if(dirs.returnValue!=='used')act('foldersok');dirs.returnValue=''});
+/* right click in the download manager */
+const closeMenu=()=>{if(!menu.hidden){menu.hidden=true;menu.back?.focus?.({preventScroll:true})}};
+function rowMenu(name,e){e.preventDefault();e.stopPropagation();const v=(state?.queue||[]).find(x=>x.Name===name&&x.State!=='packing'),on=v&&['active','finishing','waiting','next'].includes(v.State),send=p=>act('dest',{name,value:p});
+  const b=(t,f)=>{const n=el('button',{textContent:t,onclick(){closeMenu();f()}});n.setAttribute('role','menuitem');return n};
+  const same=p=>v?.Dest&&v.Dest.toLowerCase()===p.toLowerCase();
+  menu.replaceChildren(b(v?'Change destination…':'Move to another folder…',async()=>{const p=await pickFolder(`Destination of ${name}`,v?.Dest||state.root);if(p)send(p)}),...(state?.roots||[]).map(p=>b(`${same(p)?'✓ ':''}${v?'Send to':'Move to'} ${p}`,()=>send(p))),...(v?.Dest?[b('Use the normal folder',()=>send(''))]:[]),el('hr'),b('Open its folder',()=>act('opendest',{name})),
+    ...(v?[b(on?'Pause':'Continue',()=>act(on?'pause':'play',{name})),b('Move to the front',()=>act('top',{name})),b('Remove from here',()=>act('remove',{name}))]:[]));
+  menu.back=e.currentTarget?.closest?.('.dl,.fin')?.querySelector('button');menu.hidden=false;const r=(e.currentTarget||e.target).getBoundingClientRect(),x=e.type==='contextmenu'&&(e.clientX||e.clientY)?e.clientX:r.left,y=e.type==='contextmenu'&&(e.clientX||e.clientY)?e.clientY:r.bottom+4;
+  menu.style.left=Math.max(6,Math.min(x,innerWidth-menu.offsetWidth-6))+'px';menu.style.top=Math.max(6,Math.min(y,innerHeight-menu.offsetHeight-6))+'px';menu.querySelector('button').focus()}
+addEventListener('pointerdown',e=>{if(!menu.hidden&&!menu.contains(e.target))menu.hidden=true},true);addEventListener('blur',()=>menu.hidden=true);
+menu.onkeydown=e=>{const L=[...menu.querySelectorAll('button')],i=L.indexOf(document.activeElement);if(e.key==='Escape'){e.stopPropagation();e.preventDefault();closeMenu()}else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();L[(i+(e.key==='ArrowDown'?1:L.length-1))%L.length].focus()}};
+
+/* ---------- archive tools ---------- */
+/* ---------- options ---------- */
+const opt=$('#opt'),OPTS=[['schedule','Schedule'],['speed','Speed'],['downloads','Downloads'],['folders','Folders'],['more','List, privacy, look']];let O=null,optAt=store.get('opt','schedule'),TT=null,ttTimer;
+const DAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'],WEEK=[1,2,3,4,5,6,0];
+const optSay=(t,bad)=>{const n=$('#opt-status');n.textContent=t||'';n.className=bad?'bad':''};
+async function optDo(op,more,done){try{const r=await api('/api/do',{op,...more});optSay(r.message||done||'Saved.');return true}catch(e){optSay(e.message,true);return false}}
+function optTab(id){optAt=OPTS.some(t=>t[0]===id)?id:'schedule';store.set('opt',optAt);$('#opt-nav').replaceChildren(...OPTS.map(([v,t])=>{const b=el('button',{className:'pill',id:'opt-'+v+'-tab',textContent:t,onclick:()=>{optTab(v);optSay('');$('#opt-'+v+'-tab').focus()}});b.setAttribute('role','tab');b.setAttribute('aria-selected',v===optAt);return b}));$$('#opt-body section').forEach(n=>n.hidden=n.dataset.opt!==optAt);$('#opt-body').scrollTop=0}
+async function openOpt(tab){if(!live)return say('Open Start Web Page to use this.');try{O=await api('/api/options')}catch(e){return say(e.message)}
+  TT=O.timetable;TT.rows=TT.rows||[];$('#once-start').value=O.startAt;$('#once-stop').value=O.endAt;$('#limit').value=state.limit;$('#opt-ask').checked=O.ask;optSay('');
+  for(const s of O.sections)$(`[data-section=${s.id}]`).replaceChildren(...s.items.map(optField));ttDraw();optTab(typeof tab==='string'?tab:optAt);if(!opt.open)opt.showModal();optWatch(state)}
+function optField(o){const save=v=>optDo('option',{name:o.k,value:v});
+  if(o.t==='bool'){const b=el('input',{type:'checkbox',checked:o.value===true,onchange:()=>save(b.checked)});return el('label',{className:'opt check'},b,el('span',{textContent:o.label}))}
+  const n=o.t==='choice'?el('select',{},...o.of.map(([v,t])=>el('option',{value:v,textContent:t,selected:v===String(o.value)}))):el('input',{type:'number',value:o.value,min:0,step:'any'});n.onchange=()=>save(n.value);return el('label',{className:'opt'},el('span',{textContent:o.label}),n)}
+const mins=t=>+t.slice(0,2)*60+ +t.slice(3,5);
+function ttAt(day,m){let best=null;for(const r of TT.rows){const a=mins(r.from),b=mins(r.to),d=r.days,y=(day+6)%7,hit=a<b?d.includes(day)&&m>=a&&m<b:d.includes(day)&&m>=a||d.includes(y)&&m<b;if(hit&&(best===null||best!==0&&(r.limit===0||r.limit>best)))best=r.limit}
+  return best===null?(TT.outside==='slow'?'slow':'off'):best?'slow':'full'}
+function ttWeek(){const now=new Date,nd=now.getDay(),nc=now.getHours()*2+(now.getMinutes()>=30?1:0),out=[el('span')];for(const h of ['0:00','6:00','12:00','18:00'])out.push(el('span',{className:'h',textContent:h}));
+  for(const d of WEEK){out.push(el('span',{textContent:DAYS[d]}));for(let c=0;c<48;c++)out.push(el('i',{className:(TT.on?ttAt(d,c*30):'full')+(d===nd&&c===nc?' nowcell':''),title:`${DAYS[d]} ${c>>1}:${c%2?'30':'00'}`}))}$('#tt-week').replaceChildren(...out)}
+function ttSave(){ttWeek();clearTimeout(ttTimer);ttTimer=setTimeout(async()=>{try{const r=await api('/api/do',{op:'timetable',table:TT});$('#tt-error').textContent='';optSay(r.message)}catch(e){$('#tt-error').textContent=e.message;optSay('Not saved yet.',true)}},350)}
+function ttDraw(){$('#tt-on').checked=TT.on;$('#tt-out').value=TT.outside;$('#tt-outlimit').value=TT.outsideLimit;$('#tt-slow').hidden=TT.outside!=='slow';$('#tt-error').textContent='';
+  $('#tt-rows').replaceChildren(...TT.rows.map((r,i)=>{const days=el('span',{className:'days'},...WEEK.map(d=>{const b=el('button',{textContent:DAYS[d],onclick(){r.days=r.days.includes(d)?r.days.filter(x=>x!==d):[...r.days,d];b.setAttribute('aria-pressed',r.days.includes(d));ttSave()}});b.setAttribute('aria-pressed',r.days.includes(d));return b}));days.setAttribute('role','group');days.setAttribute('aria-label',`Days of period ${i+1}`);
+    const time=(k,t)=>el('label',{},t,el('input',{type:'time',value:r[k],onchange(e){if(e.target.value){r[k]=e.target.value;ttSave()}}}));
+    return el('div',{className:'tt'},days,time('from','from'),time('to','to'),el('label',{},'at most',el('input',{type:'number',min:0,max:1000,step:'any',value:r.limit,title:'0 = full speed',onchange(e){r.limit=+e.target.value||0;ttSave()}}),'MB/s (0 = full speed)'),el('button',{textContent:'Remove',onclick(){TT.rows.splice(i,1);if(!TT.rows.length)TT.on=false;ttDraw();ttSave()}}))}));ttWeek()}
+const all7=()=>[0,1,2,3,4,5,6],TTSET={nights:()=>[{days:all7(),from:'23:00',to:'07:00',limit:0}],weekend:()=>[{days:[0,1,2,3,4],from:'23:00',to:'07:00',limit:0},{days:[6,0],from:'00:00',to:'00:00',limit:0}],work:()=>[{days:[1,2,3,4,5],from:'18:00',to:'08:00',limit:0},{days:[6,0],from:'00:00',to:'00:00',limit:0}]};
+$('#tt-add').onclick=()=>{TT.rows.push({days:all7(),from:'23:00',to:'07:00',limit:0});TT.on=true;ttDraw();ttSave()};$$('[data-tt]').forEach(b=>b.onclick=()=>{TT.rows=TTSET[b.dataset.tt]();TT.on=true;ttDraw();ttSave()});
+$('#tt-on').onchange=e=>{if(e.target.checked&&!TT.rows.length)TT.rows=TTSET.nights();TT.on=e.target.checked;ttDraw();ttSave()};$('#tt-out').onchange=e=>{TT.outside=e.target.value;ttDraw();ttSave()};$('#tt-outlimit').onchange=e=>{TT.outsideLimit=+e.target.value;ttSave()};
+$('#tt-anyway').onclick=()=>optDo('anyway',{value:!state.anyway});
+for(const [id,op] of [['once-start','startwhen'],['once-stop','stopwhen']]){const n=$('#'+id);n.onchange=()=>optDo(op,{value:n.value});$(`#${id}-x`).onclick=()=>{n.value='';optDo(op,{value:''})}}
+$('#limit').onchange=e=>optDo('limit',{value:e.target.value});$('#limit-quick').append(...[0,1,2,5,10,25,50].map(v=>{const b=el('button',{className:'live',textContent:v?`${v} MB/s`:'No limit',onclick(){$('#limit').value=v;optDo('limit',{value:v})}});if(!live)b.disabled=true;return b}));
+$('#opt-folders').onclick=()=>{opt.close();openDirs()};$('#opt-ask').onchange=e=>optDo('askfolders',{value:e.target.checked});$('#opt-theme').onclick=()=>$('#theme').click();$('#opt-motion').onclick=()=>$('#motion').click();$('#opt-arc').onclick=()=>{opt.close();openArc()};$('#opt-close').onclick=()=>opt.close();$('#open-opt').onclick=()=>openOpt();
+function optWatch(s){if(!opt.open||!s)return;const t=$('#tt-now');t.textContent=s.net?.length?s.net.join(' '):'Downloads may run at any time, at full speed.';t.classList.toggle('hot',s.netAllow===false);const sr=(s.job?.mode==='whyslow'?[s.job.status||'Measuring…']:s.slow||[]),rk=sr.join('|');if(optWatch.k!==rk){optWatch.k=rk;$('#slow-report').replaceChildren(...sr.map((t,i)=>el(i?'p':'b',{textContent:t})))}const w=$('#watch-now');w.textContent=s.watch||'';w.classList.toggle('hot',/Slowed|No answer/.test(s.watch||''));$('#tt-anyway').textContent=s.anyway?'Back to the timetable':'Download now anyway';$('#tt-anyway').hidden=s.netAllow!==false&&!s.anyway;$('#opt-root').textContent=$('#root').textContent}
+const arc=$('#arc');let A=null,arcAt=store.get('arc','setups'),arcBusy='';
+const arcSay=(t,bad)=>{const n=$('#arc-status');n.textContent=t||'';n.className=bad?'bad':''};
+async function arcLoad(){try{A=await api('/api/archive');arcDraw()}catch(e){arcSay(e.message,true)}}
+async function openArc(){if(!live)return say('Open Start Web Page to use this.');if(!arc.open)arc.showModal();arcSay('');await arcLoad()}
+async function arcDo(what,value,nos){arcSay('Working…');let r;try{r=await api('/api/do',{op:'archive',act:what,value:value??'',nos:nos||[]})}catch(e){arcSay(e.message,true);await arcLoad();return false}
+  arcSay(r.message);poke();await arcLoad();return true}
+function arcWatch(s){const now=s.job?.mode||'';if(arc.open&&arcBusy&&!now)arcLoad();if(arc.open&&now)arcSay(s.job.status||'Working…');else if(arcBusy)arcSay('Finished. Details are in the status log.');arcBusy=now}
+function arcField(o){const id='o-'+o.k,save=async v=>{if(o.k==='autoMode'&&v==='go'&&!await question({title:'Download by itself',text:'Downloads then start without asking, within the limits below. Switch this on?',yesno:true}))return arcDraw();arcDo('opt',o.k+'='+v)};
+  if(o.t==='bool'){const b=el('input',{type:'checkbox',id,checked:o.value===true,onchange:()=>save(b.checked)});return el('label',{className:'opt check'},b,el('span',{textContent:o.label}))}
+  const n=o.t==='choice'?el('select',{id},...o.of.map(([v,t])=>el('option',{value:v,textContent:t,selected:v===String(o.value)}))):el('input',{id,type:o.t==='number'?'number':'text',value:o.value,min:0,autocomplete:'off'});n.onchange=()=>save(n.value);return el('label',{className:'opt'},el('span',{textContent:o.label}),n)}
+async function arcPress(a){const nos=a.ticked?ticked():[];let v='';
+  if(a.ticked&&!nos.length)return arcSay('Tick the downloads you want in the list first. The Downloaded button above the list shows them.',true);
+  if(a.ask&&!await question({title:a.label,text:a.ask,yesno:true}))return;
+  if(a.folder){v=await pickFolder(a.label,'');if(!v)return}
+  if(a.input){v=await question({title:a.label,text:a.input,secure:!!a.secret});if(v===null)return}
+  if(a.op==='plantick'){if(!A.plan.length)return arcSay('Make a plan first.',true);for(const n of A.plan)picked.add(n);draw();counted();return arcSay(`${A.plan.length} items are ticked. Close this to look through them.`)}
+  await arcDo(a.op,v,nos)}
+function arcDraw(){const top=$('#arc-body').scrollTop,was=document.activeElement?.id,tabs=[['setups','Ready-made setups'],...A.sections.map(s=>[s.id,s.title])];if(!tabs.some(t=>t[0]===arcAt))arcAt='setups';
+  $('#arc-nav').replaceChildren(...tabs.map(([id,t])=>{const b=el('button',{className:'pill',textContent:t,id:'arc-'+id,onclick(){arcAt=id;store.set('arc',id);arcSay('');arcDraw();$('#arc-body').scrollTop=0}});b.setAttribute('role','tab');b.setAttribute('aria-selected',id===arcAt);return b}));
+  if(arcAt==='setups')$('#arc-body').replaceChildren(el('p',{textContent:'Pick what comes closest. It fills in the settings under the other headings, and you can change each of them afterwards. Your alert settings stay as they are.'}),el('div',{className:'setups'},...A.scenarios.map(s=>{const b=el('button',{className:'setup',onclick:async()=>{if(s.id==='race'||s.id==='collector'){if(!await question({title:s.title,text:s.text+' Downloads then start without asking. Switch this on?',yesno:true}))return}arcDo('scenario',s.id)}},el('b',{textContent:s.title}),el('span',{textContent:s.text}));b.setAttribute('aria-pressed',s.on);return b})));
+  else{const s=A.sections.find(x=>x.id===arcAt);$('#arc-body').replaceChildren(el('p',{textContent:s.text}),el('div',{className:'opts'},...s.items.map(arcField)),el('div',{className:'acts'},...s.acts.map(a=>el('button',{className:a.main?'main-action':'',textContent:a.label,onclick:()=>arcPress(a)}))),el('pre',{className:'report',textContent:s.report.join('\n'),tabIndex:0}))}
+  $('#arc-body').scrollTop=top;if(was)document.getElementById(was)?.focus({preventScroll:true})}
+$('#arc-open').onclick=openArc;$('#arc-close').onclick=()=>arc.close();
+$('#pick-save').onclick=()=>{if(!picked.size)return say('Tick something first.');const a=el('a',{download:'my-models.json',href:URL.createObjectURL(new Blob([JSON.stringify({Selected:[...picked].map(n=>byNo.get(n)?.name).filter(Boolean)},null,1)],{type:'application/json'}))});a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)};
+$('#pick-load').onclick=()=>$('#pick-file').click();$('#pick-file').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{const want=new Set(JSON.parse(await f.text()).Selected);picked=new Set(models.filter(m=>want.has(m.name)).map(m=>m.no));draw();counted();say(`${picked.size} of ${want.size} ticked.`)}catch{say('That is not a saved selection.')}};
+
+/* ---------- state ---------- */
+let since=0,logLines=[],timer,gone=0;
+function poke(){clearTimeout(timer);timer=setTimeout(look,60)}
+async function look(){
+  clearTimeout(timer);
+  try{
+    const s=await api('/api/state?since='+since);gone=0;state=s;since=s.logNext;
+    if(s.version!==version){const l=await api('/api/list');models=l.models;sites=l.sites;version=l.version;index();draw();counted()}
+    show()
+  }catch(e){gone++;if(e.answered)note(e.message);else if(gone>2)note('The downloader is closed. Nothing is lost: start it again with Start Web Page, and it carries on.')}
+  timer=setTimeout(look,document.hidden&&!solo?3000:1000)}
+let haveKey='';
+function show(){
+  const s=state;note(s.windows&&!s.admin?'Running without administrator rights. Downloads to protected folders will fail.':'');
+  for(const n of s.log){logLines.push(n);if($('#log').children.length>500)$('#log').firstChild.remove();const l=$('#log'),stick=l.scrollHeight-l.scrollTop-l.clientHeight<30;l.append(el('div',{textContent:n,className:n.includes('WARNING')?'warn':''}));if(stick)l.scrollTop=l.scrollHeight}
+  if(logLines.length>500)logLines=logLines.slice(-300);
+  if(s.log.length&&ask.open&&asking&&!$('#recent').hidden){const r=$('#recent');r.textContent=logLines.slice(-60).join('\n');r.scrollTop=r.scrollHeight}
+  const j=s.job,a=[...s.queue.filter(v=>v.State==='active'),...s.queue.filter(v=>v.State==='finishing')];
+  $('#status').textContent=j?j.status||'Working…':a.length?`${a.map(v=>v.Name).join(', ')}: ${pct(a[0]).toFixed(0)}%${a[0].Rate>0?`, ${size(a[0].Rate)}/s`:''}`:s.net?.length&&s.queue.length&&!a.length?s.net.join(' '):s.queue.length?'On hold.':'Ready. Tick what you want, then press Download selected.';
+  $('#bar').value=j?j.percent:a.length?pct(a[0]):0;$('#bar-track').classList.toggle('run',!!j||a.length>0);$('#bar-track').style.setProperty('--w',$('#bar').value+'%');$('#stopjob').hidden=!j;M.tick(s);$$('[data-job],[data-ticked]').forEach(b=>b.disabled=!!j);
+  const set=(id,v)=>{const n=$(id);if(document.activeElement!==n&&n.value!==String(v))n.value=v};
+  if(!$('#engine').options.length)$('#engine').append(...Object.entries(s.engines).map(([v,t])=>el('option',{value:v,textContent:t})));
+  set('#engine',s.engine);set('#max',s.max);set('#archive',s.archive);set('#refreshhours',s.refreshHours);$('#refresh-text').textContent=s.refreshing??s.refreshText??'';$('#refreshnow').disabled=s.refreshing!=null;
+  $('#hw').textContent=s.hardware||'';$('#root').textContent=`${s.root}${s.free!=null?`\n${size(s.free)} free`:''}${s.temp?`\nUnfinished: ${s.temp}`:''}`;if(s.foldersDue&&!solo&&!dirsAsked){dirsAsked=true;openDirs()}$('#token').textContent=s.token?'Hugging Face token (set)':'Hugging Face token';
+  $('#proxy-now').textContent=s.proxy?(s.proxyReady?`Sites see ${s.proxy}`:`${s.proxy} needs its login again`):'No proxy: sites see your own address.';
+  const hk=JSON.stringify([s.have,s.away,s.copies,s.queue.map(v=>v.Name)]);if(hk!==haveKey){haveKey=hk;marks();roomAt=0}if(Date.now()-roomAt>8000)roomLook();
+  $('#arc-note').textContent=s.keeper||'';arcWatch(s);drawPc();drawMeters();showSums();drawDm();optWatch(s);if(s.ask&&!solo)programAsk(s.ask)}
+
+/* ---------- buttons ---------- */
+const ticked=()=>[...picked];
+$('#download').onclick=async()=>{if(!picked.size)return say('Tick something first.');if(await act('download',{nos:ticked()})){$$('#list .card:has(input:checked) .plate').slice(0,14).forEach((n,i)=>M.fly(n,$('#open-dm'),i*55));picked.clear();draw();counted();afterAdd()}};
+$('#resume').onclick=async()=>{if(await act('resume'))afterAdd()};
+$('#clear').onclick=()=>{picked.clear();draw();counted()};
+$$('[data-job]').forEach(b=>b.onclick=()=>{if(b.dataset.job==='trending')setTab('trend');act(b.dataset.job)});
+$$('[data-ticked]').forEach(b=>b.onclick=()=>act(b.dataset.ticked,{nos:ticked()}));
+for(const id of ['engine','max','archive','refreshhours'])$('#'+id).onchange=e=>act(id,{value:e.target.value});
+const typed=(id,op,o)=>$('#'+id).onclick=async()=>{const v=await question(typeof o==='function'?o():o);if(v!==null)act(op,{value:v})};
+typed('memory','memory',{title:'Memory',text:'Video memory and computer memory in GB, for example: 24 64'});
+$('#folder').onclick=openDirs;
+typed('token','token',{title:'Hugging Face token',text:'Paste a read token. It stays in memory only and is never saved.',secure:true});
+typed('proxy','proxy',()=>({title:'Proxy',text:'Address of your proxy, for example http://address:8080 or socks5://address:1080. Put user:password@ before the address if it needs a login. Leave it empty for no proxy.',value:state?.proxy||''}));
+$('#about').onclick=()=>act('about',{nos:ticked()});$('#refreshnow').onclick=()=>act('refreshnow');$('#openfolder').onclick=()=>act('openfolder');$('#stopjob').onclick=()=>act('stopjob');
+$('#quit').onclick=async()=>{if(await question({title:'Quit',text:'Close the downloader? The queue is kept, and carries on when you open the downloader again.',yesno:true}))act('quit')};
+const ORDER=['model','trend','knowledge','software'];
+function setTab(t){M.turn(Math.sign(ORDER.indexOf(t)-ORDER.indexOf(tab)));tab=t;store.set('tab',t);limitRows=300;draw();$('#main').scrollTop=0}
+$$('[data-tab]').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
+$('#sort').onchange=()=>{limitRows=300;draw()};let qt;$('#q').oninput=()=>{clearTimeout(qt);qt=setTimeout(()=>{limitRows=300;draw()},160)};
+const allOpen=()=>{const cats=[...new Set(visible().map(m=>m.cat))],full=cats.every(c=>open.has(c));cats.forEach(c=>full?open.delete(c):open.add(c));store.set('open',[...open]);draw();};$('#expand').onclick=allOpen;
+function theme(t){document.documentElement.dataset.theme=t;$('#theme').textContent=t==='dark'?'Light':'Dark';store.set('theme',t)}
+const flip=()=>theme(document.documentElement.dataset.theme==='dark'?'light':'dark');$('#theme').onclick=()=>M.reveal(flip,$('#theme'));theme(store.get('theme','dark'));M.start();
+const toggleLog=()=>{const l=$('#log');l.hidden=!l.hidden;$('#toggle-log').textContent=l.hidden?'Show log':'Hide log'};$('#toggle-log').onclick=toggleLog;
+
+/* ---------- help ---------- */
+const H=DATA.help,help=$('#help');
+function showHelp(part){
+  const body=el('div');
+  if(part==='keys')body.append(el('div',{className:'keys'},...H.keys.flatMap(([k,t])=>[el('span',{},...k.split(/( or |, |\s)/).map(x=>/^( or |, |\s)$/.test(x)?x:el('kbd',{textContent:x}))),el('span',{textContent:t})])),el('p',{style:'margin-top:14px;color:var(--muted)',textContent:'The same keys work in the desktop window and on this page. They are ignored while you type in a box.'}));
+  else if(part==='steps')body.append(el('ol',{},...H.steps.map(t=>el('li',{textContent:t,style:'margin:8px 0'}))));
+  else for(const [q,a] of H.faq)body.append(el('h3',{textContent:q}),el('p',{textContent:a}));
+  const tabs=el('div',{className:'tabs',style:'margin-bottom:12px;flex-wrap:wrap'},...[['steps','Instructions'],['faq','Questions'],['keys','Shortcuts']].map(([v,t])=>{const b=el('button',{className:'pill',textContent:t,onclick:()=>showHelp(v)});b.setAttribute('aria-pressed',v===part);return b}));
+  help.replaceChildren(el('h2',{textContent:'Help'}),tabs,body,el('div',{className:'ends'},el('button',{textContent:'Close',onclick:()=>help.close()})));if(!help.open)help.showModal();tabs.querySelector('[aria-pressed=true]').focus();help.scrollTop=0}
+$('#open-help').onclick=()=>showHelp('steps');
+
+/* ---------- keys ---------- */
+document.addEventListener('keydown',e=>{
+  const k=e.key.toLowerCase(),typing=e.target.matches('input:not([type=checkbox]),select,textarea');
+  if((e.ctrlKey||e.metaKey)&&(k==='k'||k==='f')&&!solo){e.preventDefault();$('#q').focus();$('#q').select();return}
+  if(e.key==='F1'){e.preventDefault();showHelp('keys');return}
+  if(e.key==='Escape'){hideTip();if(opt.open||help.open||ask.open||sums.open||pc.open||arc.open||dirs.open||fold.open)return;if($('#q').value&&typing){$('#q').value='';draw()}else if(!$('#dm').hidden&&!solo)showDm(false);return}
+  if(typing||e.ctrlKey||e.metaKey||e.altKey||help.open&&k!=='?'||opt.open||ask.open||sums.open||pc.open||arc.open||dirs.open||fold.open)return;
+  const map=solo?{p:pauseAll,o:pauseRest,v:estimate,z:sortSize,f:partsEvery}:{o:pauseRest,v:estimate,z:sortSize,f:partsEvery,d:()=>$('#download').click(),p:pauseAll,r:()=>$('#resume').click(),q:toggleDm,s:()=>openOpt(),t:()=>{setTab('trend');act('trending')},1:()=>setTab('model'),2:()=>setTab('trend'),3:()=>setTab('knowledge'),4:()=>setTab('software'),'/':()=>$('#q').focus(),
+    a:()=>{ownIndex();for(const c of $$('#list .card')){const m=byNo.get(+c.dataset.no);if(m&&!owned(m))picked.add(m.no)}draw();counted()},c:()=>$('#clear').click(),m:openSums,g:openPc,k:openArc,e:allOpen,l:toggleLog,i:()=>$('#theme').click(),'?':()=>showHelp('keys'),h:()=>showHelp('steps')};
+  if(map[k]){e.preventDefault();map[k]()}});
+
+/* ---------- start ---------- */
+if(solo){document.body.classList.add('solo');$('#dm').hidden=false}
+if(!live){$$('.live').forEach(b=>b.disabled=true);note('You are looking at the list only. To download from here, open Start Web Page in the same folder.');$('#status').textContent=`${models.length} entries, list from ${DATA.date}.`;$('#log').hidden=true;$('#toggle-log').hidden=true}
+draw();counted();if(live)look();
+document.addEventListener('visibilitychange',()=>{if(live&&!document.hidden)poke()});
+</script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+* text=auto
+*.ps1 text eol=lf
+*.html text eol=lf
+*.md text eol=lf
+*.svg text eol=lf
+*.cmd text eol=crlf
+*.ico binary
+*.png binary
+*.gif binary
+AI-Model-List.html linguist-generated=true
+Get-AIModels.ps1 linguist-generated=true
