@@ -19,6 +19,10 @@ $PanelSpec = @(
             @{ k = 'queueStart'; t = 'choice'; label = 'The queue when the app opens again'; def = 'go'; of = [ordered]@{ go = 'Carries on by itself, if it was running when you closed the app'; hold = 'Is there, but waits until I press Start all' } }
             @{ k = 'slowDrive'; t = 'choice'; label = 'On hard disks and other slow drives'; def = 'curl'; of = [ordered]@{ curl = 'Use curl: writes from front to back, which such a drive does best'; aria2 = 'Use aria2: 16 connections, which makes the drive jump around'; same = 'Use the engine chosen above, also when it has to join pieces' } }
         ) }
+    @{ id = 'phone'; items = @(
+            @{ k = 'phoneWait'; t = 'choice'; label = 'When a download has a question and my phone gets notifications, wait this long before the next one starts'; def = '10'; of = [ordered]@{ '2' = '2 minutes'; '10' = '10 minutes'; '30' = '30 minutes'; '120' = '2 hours' } }
+            @{ k = 'phoneAwake'; t = 'bool'; label = 'Keep this PC awake while the phone remote is on, also when nothing is downloading'; def = $false }
+        ) }
 )
 foreach ($s in $PanelSpec) { foreach ($o in $s.items) { $OptionOf[$o.k] = $o } }
 

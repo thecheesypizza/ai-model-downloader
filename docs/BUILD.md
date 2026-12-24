@@ -38,6 +38,7 @@ The two built files are in the repository, so people can run it without building
 | `src/peek.ps1` | Speed estimates, sorting, separate files |
 | `src/folders.ps1` | Download folders and destinations |
 | `src/arcwin.ps1`, `foldwin.ps1`, `optwin.ps1` | Windows for the archive tools, folders and options |
+| `src/remote.ps1`, `remotewin.ps1` | Phone remote: Tailscale, pairing, notifications, QR code, adding by link, and their windows |
 | `src/page.html` | The whole web page: markup, styles and script |
 | `Get-AIModels.Tests.ps1` | The tests. Nothing is downloaded from the internet. |
 
@@ -70,6 +71,8 @@ Then run `.\build.ps1 -Test`.
 - **The window and the web page are thin.** Both call the same functions, so a new feature should reach both.
 - **The queue is a file** in your user folder, written at every change. That is how it survives a crash.
 - **The web server listens on 127.0.0.1 only.** Every request needs the key from the address of the page.
+- **The phone remote uses the same server and page.** `tailscale serve` hands requests from your own network to it. `Get-WebCaller` decides whether a request comes from this PC or from a phone, and `Find-Phone` checks the key of that phone.
+- **Notifications are Web Push** (RFC 8291 and 8292), made with what .NET has built in.
 - **Speed limits** go through a small local gate that all engines use, so one limit counts for everything together.
 
 ## Before you send a change

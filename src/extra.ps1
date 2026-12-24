@@ -68,11 +68,12 @@ $OptionSpec = @(
             @{ k = 'tryContext'; t = 'choice'; label = 'Working memory of the model'; def = '4096'; of = [ordered]@{ '2048' = '2,048 tokens'; '4096' = '4,096 tokens'; '16384' = '16,384 tokens'; '32768' = '32,768 tokens' } }
         )
         acts = @(@{ op = 'try'; label = 'Try ticked now'; ticked = $true; main = $true }, @{ op = 'tryclear'; label = 'Forget the results' }) }
-    @{ id = 'alerts'; title = 'Alerts'; text = 'Messages to your phone or PC. ntfy is the simplest: install the ntfy app, make up a long topic name, and enter the same name here. Anybody who knows the name can read it.'
+    @{ id = 'alerts'; title = 'Alerts'; text = 'Messages to your phone or PC. ntfy is the simplest: install the ntfy app, make up a long topic name, and enter the same name here. Anybody who knows the name can read it. A phone that is paired with the phone remote needs none of this: switch notifications on in the remote itself. The choices below count for both.'
         items = @(
             @{ k = 'alertBy'; t = 'choice'; label = 'Send with'; def = 'off'; of = [ordered]@{ off = 'Off'; windows = 'A notice on this PC'; ntfy = 'ntfy (phone app)'; discord = 'Discord webhook'; telegram = 'Telegram bot'; webhook = 'My own web address' } }
             @{ k = 'alertServer'; t = 'text'; label = 'ntfy server'; def = 'https://ntfy.sh' }
             @{ k = 'alertChat'; t = 'text'; label = 'Telegram chat number'; def = '' }
+            @{ k = 'alertAsk'; t = 'bool'; label = 'A download needs an answer from me'; def = $true }
             @{ k = 'alertDone'; t = 'bool'; label = 'A download is finished'; def = $false }
             @{ k = 'alertQueue'; t = 'bool'; label = 'The whole queue is finished'; def = $true }
             @{ k = 'alertFailed'; t = 'bool'; label = 'A download failed'; def = $true }
@@ -118,7 +119,7 @@ function Set-Opt([string]$Key, $Value) {
 function Use-Scenario([string]$Id) {
     $s = $Scenarios | Where-Object { $_.id -eq $Id }
     if (-not $s) { return $false }
-    foreach ($k in @($OptionOf.Keys)) { if ($k -notlike 'alert*' -and $k -notin 'tryOwn', 'dmAfter', 'queueStart' -and $k -notlike 'slow*' -and $k -notlike 'net*') { $script:Opt.Remove($k) } }
+    foreach ($k in @($OptionOf.Keys)) { if ($k -notlike 'alert*' -and $k -notin 'tryOwn', 'dmAfter', 'queueStart' -and $k -notlike 'slow*' -and $k -notlike 'net*' -and $k -notlike 'phone*') { $script:Opt.Remove($k) } }
     foreach ($k in $s.set.Keys) { $null = Set-Opt $k $s.set[$k] }
     $script:Scenario = $Id
     $true
@@ -776,8 +777,10 @@ function Set-AlertSecret([string]$Text) {
     if (-not $IsWindows) { [IO.File]::SetUnixFileMode($SecretPath, 'UserRead, UserWrite') }
 }
 function Get-AlertSecret { if ([IO.File]::Exists($SecretPath)) { try { [System.Net.NetworkCredential]::new('', (ConvertTo-SecureString ([IO.File]::ReadAllText($SecretPath).Trim()))).Password } catch { '' } } else { '' } }
+# Somewhere to send it: a channel, or a paired phone with notifications on
+function Test-CanAlert { (Get-Opt 'alertBy') -ne 'off' -or ($script:RemoteOn -and (Test-HasPush)) }
 function Add-Alert([string]$Kind, [string]$What, [string[]]$Names) {
-    if ((Get-Opt 'alertBy') -eq 'off' -or -not $Names.Count -or -not (Get-Opt "alert$Kind")) { return }
+    if (-not (Test-CanAlert) -or -not $Names.Count -or -not (Get-Opt "alert$Kind")) { return }
     $script:AlertBag.Add(@{ What = $What; Names = $Names })
 }
 function Test-Quiet([datetime]$Now = (Get-Date)) {
@@ -796,7 +799,14 @@ function Show-Notice([string]$title, [string]$Text) {
     $icon = [System.Windows.Forms.NotifyIcon]::new()
     try { $icon.Icon = [System.Drawing.SystemIcons]::Information; $icon.Visible = $true; $icon.ShowBalloonTip(8000, $title, $Text, [System.Windows.Forms.ToolTipIcon]::Info); $until = (Get-Date).AddSeconds(8); while ((Get-Date) -lt $until) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 } } finally { $icon.Dispose() }
 }
-function Send-Alert([string]$Text) {
+# To the paired phones and to the channel that is set. Only = just this phone. Returns the phones that took their permission back.
+function Send-Alert([string]$Text, [string]$Only = '') {
+    $phones = if ($Only -or ($script:RemoteOn -and (Test-HasPush))) { Send-Push $Text $Only }
+    if ($phones) { $phones.Gone }
+    if (-not $Only -and (Get-Opt 'alertBy') -ne 'off') { Send-ToChannel $Text }
+    if ($phones -and -not $phones.Sent) { throw $(if ($phones.Why) { $phones.Why } else { 'this phone has notifications switched off' }) }
+}
+function Send-ToChannel([string]$Text) {
     $by = Get-Opt 'alertBy'; $secret = Get-AlertSecret; $title = 'AI Model Downloader'
     if ($by -notin 'off', 'windows' -and -not $secret) { throw 'Enter your topic, token or address first.' }
     $post = { param($Url, $Data) $null = Invoke-RestMethod -Uri $Url -Method Post -Body ([Text.Encoding]::UTF8.GetBytes(($Data | ConvertTo-Json -Depth 4))) -ContentType 'application/json; charset=utf-8' -TimeoutSec 30 -MaximumRedirection 0 }
@@ -820,6 +830,7 @@ function Update-Alerts {
         if (-not $script:Alerter.Handle.IsCompleted) { return }
         Close-Worker $script:Alerter
         $script:AlertNote = "$($script:Alerter.Shared.Result)"
+        if (@($script:Alerter.Shared.Gone).Count) { Complete-Push @($script:Alerter.Shared.Gone) }
         $script:Alerter = $null
     }
     if (-not $script:AlertBag.Count -or (Test-Quiet) -or $script:Leaving) { return }
@@ -828,8 +839,8 @@ function Update-Alerts {
     Start-Alert (Get-AlertText $script:AlertBag)
     $script:AlertBag.Clear()
 }
-function Start-Alert([string]$Text) {
-    $shared = New-Shared; $shared.Log = $script:Shared.Log; $shared.Extra = @{ Text = $Text }
+function Start-Alert([string]$Text, [string]$Only = '') {
+    $shared = New-Shared; $shared.Log = $script:Shared.Log; $shared.Extra = @{ Text = $Text; Only = $Only }
     $script:Alerter = New-Worker $shared 'alert' @()
 }
 
@@ -906,7 +917,7 @@ function Invoke-ArchiveAction([string]$Op, [string]$Value, [string[]]$Names) {
         'autoclear' { $d = Read-Auto; $d.picks = @(); Save-Auto $d; return 'Cleared.' }
         'tryclear' { $script:Tries = @{}; Write-Safely $TriesPath '{}'; return 'Cleared.' }
         'alertsecret' { Set-AlertSecret $Value; return $(if ($Value.Trim()) { 'Saved. Press Send a test.' } else { 'Removed.' }) }
-        'alerttest' { if ((Get-Opt 'alertBy') -eq 'off') { throw 'Choose how to send first.' }; if ($script:Alerter) { return 'Still sending the last one.' }; $script:AlertNote = 'Sending...'; Start-Alert 'This is a test. Alerts work.'; return 'Sending a test.' }
+        'alerttest' { if (-not (Test-CanAlert)) { throw 'Choose how to send first.' }; if ($script:Alerter) { return 'Still sending the last one.' }; $script:AlertNote = 'Sending...'; Start-Alert 'This is a test. Alerts work.'; return 'Sending a test.' }
     }
     throw 'Unknown request.'
 }

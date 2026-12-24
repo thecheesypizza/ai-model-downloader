@@ -14,7 +14,7 @@ $script = Join-Path $PSScriptRoot 'Get-AIModels.ps1'
 $page = Join-Path $PSScriptRoot 'AI-Model-List.html'
 
 # 1. app.ps1 holds one line that says #EXTRA#. The other parts go there, in this order.
-$extra = -join @(foreach ($p in 'extra', 'net', 'peek', 'folders', 'arcwin', 'foldwin', 'optwin') { [IO.File]::ReadAllText((Join-Path $src "$p.ps1")).Replace("`r`n", "`n") })
+$extra = -join @(foreach ($p in 'extra', 'net', 'peek', 'folders', 'arcwin', 'foldwin', 'optwin', 'remote', 'remotewin') { [IO.File]::ReadAllText((Join-Path $src "$p.ps1")).Replace("`r`n", "`n") })
 $app = [IO.File]::ReadAllText((Join-Path $src 'app.ps1')).Replace("`r`n", "`n")
 if (-not $app.Contains("#EXTRA#`n")) { throw 'src/app.ps1 has no #EXTRA# line.' }
 [IO.File]::WriteAllText($script, $app.Replace("#EXTRA#`n", $extra))

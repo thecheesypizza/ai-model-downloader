@@ -10,6 +10,7 @@ Everything below **About the project** is also inside the app: press <kbd>H</kbd
 - [Speed and schedule](#speed-and-schedule)
 - [Folders and drives](#folders-and-drives)
 - [Building an archive](#building-an-archive)
+- [Phone remote](#phone-remote)
 - [Checksums and safety](#checksums-and-safety)
 
 ## About the project
@@ -193,6 +194,13 @@ It helps for original weights (the ones that are not GGUF), often by about a qua
 
 </details>
 
+<details>
+<summary><b>Can I download something that is not in the list?</b></summary>
+
+Yes. Press Add by link (N) and paste the link of a model or dataset on Hugging Face, a project on GitHub, or a direct link to a file. The PC looks up what is there and you choose the files. It then joins the queue and stays in the list under Added by link.
+
+</details>
+
 ## Speed and schedule
 
 <details>
@@ -332,6 +340,36 @@ The simplest is ntfy: install its app, subscribe to a long topic name you make u
 
 </details>
 
+## Phone remote
+
+<details>
+<summary><b>How do I control the downloads from my phone?</b></summary>
+
+Press Phone remote (W) and switch it on. It uses Tailscale, a free private network between your own devices: install it on the PC and on the phone, and sign in with the same account. Then point the camera of the phone at the code on the PC. On an iPhone, tap Share and Add to Home Screen, and open it from there from then on. The phone shows the same page and can do what the PC page can. It works from anywhere, as long as the PC is awake and this program is open.
+
+</details>
+
+<details>
+<summary><b>Is the phone remote safe?</b></summary>
+
+The page is not put on the internet. Tailscale encrypts everything between your devices. A request gets in only when it comes from your own Tailscale account and from a phone that was paired with a code shown on the PC. The code works once, for ten minutes and five tries. A paired phone can do everything the page can, so remove it on the PC when you lose it. Phones cannot let in other phones.
+
+</details>
+
+<details>
+<summary><b>How do notifications on my phone work?</b></summary>
+
+Open the remote from the Home Screen of the phone, go to Tools, Phone remote, and switch notifications on. You then get one when a download needs an answer, and for the other things you ticked under Archive tools, Alerts. Tap it to answer. While a question waits, the next download starts after ten minutes; you can change that in Options. The text is encrypted for your phone, so Apple or Google cannot read it.
+
+</details>
+
+<details>
+<summary><b>Why can my phone not reach the PC?</b></summary>
+
+Check that Tailscale is switched on on the phone, that the PC is awake and that this program is open. After Windows restarts, it asks for permission on the PC before the program opens again; nobody can answer that from the phone. If the PC falls asleep when nothing is downloading, tick Keep this PC awake in Options, Phone remote.
+
+</details>
+
 ## Checksums and safety
 
 <details>
@@ -358,7 +396,7 @@ Enter the address of a proxy you have, from a paid service or your own server, a
 <details>
 <summary><b>Can other people reach the web page?</b></summary>
 
-No. It answers only this PC, and only the browser tab that was opened with the right key.
+No. It answers only this PC, and only the browser tab that was opened with the right key. With the phone remote on, your own paired phones get in as well, and nobody else.
 
 </details>
 

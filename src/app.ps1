@@ -3,7 +3,7 @@
   AI MODEL ARCHIVE DOWNLOADER
 
   Window:    Start Downloader.cmd      or  pwsh -ExecutionPolicy Bypass -File .\Get-AIModels.ps1
-  Web page:  Start Web Page.cmd        or  the same with  -Web      (only reachable from this PC)
+  Web page:  Start Web Page.cmd        or  the same with  -Web      (only reachable from this PC, and from your own phone if you switch that on)
   Menu:      the same with  -Console   (any system). Type a number from the table below and press Enter.
   Admin:     on Windows the script asks for administrator rights when it starts. -NoAdmin skips that.
   Pause:     press P. Every download can also be paused on its own in the download manager (Q).
@@ -1718,6 +1718,7 @@ function Save-Config {
     Write-Safely $ConfigPath (@{ Root = $(if ($script:LostRoot) { $script:LostRoot } else { $script:Root }); Queue = @($script:Queue); Theme = $script:Theme; Scale = $script:Scale
             Downloader = $script:Downloader; Limit = $script:LimitMBps; Connections = $script:Connections; MaxActive = $script:MaxActive; RefreshHours = $script:RefreshHours; Archive = $script:Archive
             Temp = $script:Temp; OldTemps = @($script:OldTemps); AskFolders = $script:AskFolders
+            RemoteOn = $script:RemoteOn; RemoteServe = $script:RemoteServe
             Timetable = $script:Timetable; Opt = $script:Opt; Scenario = "$($script:Scenario)"; Places = @($script:Places | Select-Object path, role, label, id)
             Proxy = ($script:Proxy -replace '//[^@/]+@', '//'); ProxyLogin = [bool]($script:Proxy -match '//[^@/]+@' -or ($script:Proxy -and $script:ProxyLogin)) } | ConvertTo-Json -Depth 6)
 }
@@ -1768,6 +1769,7 @@ function Use-Config($Config) {
     if ($Config.Theme) { $script:Theme = $Config.Theme }
     if ($Config.Opt) { foreach ($o in $Config.Opt.PSObject.Properties) { $null = Set-Opt $o.Name $o.Value } }
     $script:Scenario = "$($Config.Scenario)"
+    $script:RemoteOn = [bool]$Config.RemoteOn; if (($Config.RemoteServe -as [int]) -in 1..65535) { $script:RemoteServe = [int]$Config.RemoteServe }
     if ($Config.Timetable) { try { $script:Timetable = ConvertTo-Timetable $Config.Timetable } catch { Write-Verbose 'Timetable not readable.' } }
     $script:Temp = "$($Config.Temp)"
     $script:OldTemps = @($Config.OldTemps | Where-Object { $_ } | ForEach-Object { "$_" })
@@ -2006,7 +2008,8 @@ function Select-WindowsFile($Assets) {
     if ($ranked[0].name -match '(?i)cuda-([\d.]+)-x64') { $version = [regex]::Escape($Matches[1]); $good | Where-Object { $_.name -match "^cudart.*cuda-$version-x64" } | Select-Object -First 1 | ForEach-Object { $_.name } }
 }
 
-function Get-GitHubPlan([string]$Repo) {
+# The release to offer: the newest finished one with a file for Windows, if there is one.
+function Get-GitHubRelease([string]$Repo) {
     $headers = @{ 'User-Agent' = 'ai-model-downloader'; 'Accept' = 'application/vnd.github+json' }
     try { $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=20" -Headers $headers }
     catch {
@@ -2018,7 +2021,12 @@ function Get-GitHubPlan([string]$Repo) {
     if (-not $release) { $release = $releases | Where-Object { @(Select-WindowsFile $_.assets).Count } | Select-Object -First 1 }
     if (-not $release) { $release = $releases | Where-Object { -not $_.prerelease -and $_.assets.Count -gt 0 } | Select-Object -First 1 }
     if (-not $release) { $release = $releases | Where-Object { -not $_.prerelease } | Select-Object -First 1 }
+    $release
+}
 
+# Files: what was chosen beforehand (names, or @source), for a project that was added by its link.
+function Get-GitHubPlan([string]$Repo, [string]$Files = '') {
+    $release = Get-GitHubRelease $Repo
     $items = [System.Collections.Generic.List[object]]::new()
     $tag = 'latest'
     $ref = 'HEAD'
@@ -2034,9 +2042,17 @@ function Get-GitHubPlan([string]$Repo) {
             })
         }
     }
+    $wish = @($Files -split ';' | Where-Object { $_ })
+    if ($wish.Count -and -not @($wish | Where-Object { $w = $_; $w -ne '@source' -and -not @($items | Where-Object { $_.path -like $w }).Count }).Count) {
+        foreach ($i in $items) { if (Test-AnyLike $i.path $wish) { $i } }
+        if ($wish -contains '@source') { Get-GitHubSource $Repo $tag $ref }
+        return
+    }
+    if ($wish.Count) { Write-Host 'There is a newer release, and its files have other names. Choose again.' }
     for ($i = 0; $i -lt $items.Count; $i++) {
         Write-Host ('{0,4}  {1,10}  {2}' -f ($i + 1), (Format-Size $items[$i].size), $items[$i].path)
     }
+    $script:AskChoices = @(for ($i = 0; $i -lt $items.Count; $i++) { @{ v = "$($i + 1)"; t = $items[$i].path; s = $items[$i].size } }) + @{ v = 'S'; t = 'Source code (zip)'; s = 0L }
     Write-Host '   S  source code (zip)'
     # The best guess for this PC. In the window it is filled in already, and it is used when nobody answers.
     $best = @(Select-WindowsFile $release.assets)
@@ -2052,16 +2068,17 @@ function Get-GitHubPlan([string]$Repo) {
     if ($numbers.Count) {
         foreach ($n in (Expand-Numbers ($numbers -join ',') $items.Count)) { $items[$n - 1] }
     }
-    if ($wantSource) {
-        $short = $Repo.Split('/')[1]
-        $zip = "$short-$tag-source.zip" -replace '[^A-Za-z0-9.\-_]+', '_'
-        [pscustomobject]@{ path = $zip; size = [long]0; sha256 = ''; url = "https://github.com/$Repo/archive/$ref.zip"; done = $false }
-    }
+    if ($wantSource) { Get-GitHubSource $Repo $tag $ref }
+}
+function Get-GitHubSource([string]$Repo, [string]$Tag, [string]$Ref) {
+    $zip = "$($Repo.Split('/')[1])-$Tag-source.zip" -replace '[^A-Za-z0-9.\-_]+', '_'
+    [pscustomobject]@{ path = $zip; size = [long]0; sha256 = ''; url = "https://github.com/$Repo/archive/$Ref.zip"; done = $false }
 }
 
 function Get-WebPlan([string]$Page) {
     Write-Host "Official page: $Page"
     try { Open-Page $Page } catch { Write-Verbose 'No browser.' }
+    $script:AskLink = $Page
     $link = "$(Read-Host 'Copy the direct download link from that page and paste it here (Enter = cancel)')".Trim()
     if (-not $link) { return }
     if ($link -notmatch '^https://\S+$') { throw 'Only https:// links without spaces are accepted.' }
@@ -2159,6 +2176,7 @@ function Get-OpenStaxPlan {
     if (-not $books.Count) { throw 'OpenStax did not return a book list.' }
     for ($i = 0; $i -lt $books.Count; $i++) { Write-Host ('{0,4}  {1}' -f ($i + 1), $books[$i].title) }
     $script:AskDefault = "1-$($books.Count)"
+    $script:AskChoices = @(for ($i = 0; $i -lt $books.Count; $i++) { @{ v = "$($i + 1)"; t = "$($books[$i].title)"; s = 0L } })
     $answer = "$(Read-Host "Which books? e.g. 1,5-9  (1-$($books.Count) = all of them. Empty = cancel)")".Trim()
     if (-not $answer) { return }
     foreach ($n in (Expand-Numbers $answer $books.Count)) {
@@ -2172,7 +2190,7 @@ function Get-OpenStaxPlan {
 function Get-Plan($Model) {
     $kind, $rest = $Model.Source -split ':', 2
     switch ($(if ($Model.Source -match $NotHf) { $kind } else { 'hf' })) {
-        'gh' { Get-GitHubPlan $rest }
+        'gh' { Get-GitHubPlan $rest $Model.Files }
         'web' { Get-WebPlan $rest }
         'zim' { Get-ZimPlan $rest }
         'file' { Get-FilePlan $rest }
@@ -4714,7 +4732,7 @@ function ConvertTo-KeptModel($d) {
     [pscustomobject]@{ No = 0; Set = "$($d.Set)"; Name = "$($d.Name)"; GB = "$($d.GB)"; Use = "$($d.Use)"; License = "$($d.License)"; Source = "$($d.Source)"; Files = "$($d.Files)"; Warn = "$($d.Warn)"
         Category = "$($d.Category)"; Unc = [bool]$d.Unc; Kind = "$($d.Kind)"; Dl30 = [long]$d.Dl30; DlAll = [long]$d.DlAll; Likes = [long]$d.Likes; Released = "$($d.Released)"; Rank = 0 }
 }
-function Import-Trending { Import-TrendList; if ($script:Items -and $script:Items.Count) { Import-Kept } }
+function Import-Trending { Import-TrendList; Import-Links; if ($script:Items -and $script:Items.Count) { Import-Kept } }
 function Import-TrendList {
     $script:Models = @($Models | Where-Object { $_.No -lt 5000 })
     Import-Found
@@ -4969,6 +4987,8 @@ $Shortcuts = @(
     , @('G', 'Read my graphics card, processor, memory and drives')
     , @('M', 'Verify a file against an MD5 / SHA checksum')
     , @('K', 'Archive tools: planner, drives, health, rules, trials, alerts')
+    , @('N', 'Add a download by its link')
+    , @('W', 'Phone remote: control the downloads from your phone')
     , @('E', 'Open or close all categories')
     , @('L', 'Show or hide the status log')
     , @('I', 'Dark or light theme')
@@ -5007,7 +5027,12 @@ $Faq = @(
     , @('Why does it ask for administrator rights?', 'So downloads can go to protected folders. If you answer no, it still works in normal folders. A network drive letter is often invisible to administrator programs; use its full \\server\share name.')
     , @('A model asks me to sign in. What now?', 'Open its page, accept the terms with your Hugging Face account, make a read token there and paste it with the Hugging Face Token button. The token is kept in memory only.')
     , @('How does the proxy option work?', 'Enter the address of a proxy you have, from a paid service or your own server, as http://address:port or socks5://address:port. Sites then see that address instead of yours. If the proxy stops, downloads wait; they never switch to your own connection. A proxy is usually slower. It does not make you anonymous: whoever runs the proxy sees which sites you use, a Hugging Face token still shows who you are, and pages opened in your browser do not go through it. A VPN covers the whole PC and needs no setting here. Its password is not saved, so after a restart you enter it again.')
-    , @('Can other people reach the web page?', 'No. It answers only this PC, and only the browser tab that was opened with the right key.')
+    , @('Can other people reach the web page?', 'No. It answers only this PC, and only the browser tab that was opened with the right key. With the phone remote on, your own paired phones get in as well, and nobody else.')
+    , @('How do I control the downloads from my phone?', 'Press Phone remote (W) and switch it on. It uses Tailscale, a free private network between your own devices: install it on the PC and on the phone, and sign in with the same account. Then point the camera of the phone at the code on the PC. On an iPhone, tap Share and Add to Home Screen, and open it from there from then on. The phone shows the same page and can do what the PC page can. It works from anywhere, as long as the PC is awake and this program is open.')
+    , @('Is the phone remote safe?', 'The page is not put on the internet. Tailscale encrypts everything between your devices. A request gets in only when it comes from your own Tailscale account and from a phone that was paired with a code shown on the PC. The code works once, for ten minutes and five tries. A paired phone can do everything the page can, so remove it on the PC when you lose it. Phones cannot let in other phones.')
+    , @('How do notifications on my phone work?', 'Open the remote from the Home Screen of the phone, go to Tools, Phone remote, and switch notifications on. You then get one when a download needs an answer, and for the other things you ticked under Archive tools, Alerts. Tap it to answer. While a question waits, the next download starts after ten minutes; you can change that in Options. The text is encrypted for your phone, so Apple or Google cannot read it.')
+    , @('Why can my phone not reach the PC?', 'Check that Tailscale is switched on on the phone, that the PC is awake and that this program is open. After Windows restarts, it asks for permission on the PC before the program opens again; nobody can answer that from the phone. If the PC falls asleep when nothing is downloading, tick Keep this PC awake in Options, Phone remote.')
+    , @('Can I download something that is not in the list?', 'Yes. Press Add by link (N) and paste the link of a model or dataset on Hugging Face, a project on GitHub, or a direct link to a file. The PC looks up what is there and you choose the files. It then joins the queue and stays in the list under Added by link.')
     , @('What does the PC detector read?', 'Press Detect GPU, CPU and RAM (G). It reads your graphics cards and their memory, your processor (cores, speed, AVX2 and AVX-512), your computer memory (size, type, speed, modules, free slots) and your drives. It runs by itself the first time. The result colours the list green, yellow or red. Everything is read on this PC and nothing is sent anywhere. If a number is wrong, press Set memory by hand.')
     , @('What do the live meters show?', 'GPU load, temperature and power, video memory, processor load and computer memory in use, read every two seconds while the app is open. NVIDIA cards are read with the tool that comes with their driver. For AMD and Intel graphics the counters of Windows are used, which know no temperature. With several cards you see the largest one. Yellow means above 75%, red above 90%.')
     , @('How does the list stay up to date?', 'It refreshes by itself every 12 hours: it looks through every category for popular models that are not in the list yet, and fetches the trending list, likes, downloads and scores again. While the app is closed a Windows task named AI Model Downloader - refresh list does it, as you and without administrator rights. New entries are under Just added on the web page for two weeks. Choose another time or Never under Refresh by itself; Never also removes the task. Hugging Face has no written reviews, so the score comes from likes and downloads.')
@@ -5106,16 +5131,18 @@ $WorkerScript = {
         $default = "$($script:AskDefault)"
         $script:AskDefault = ''
         $id = [guid]::NewGuid().ToString('N')
-        $Shared.Ask = @{ Id = $id; Prompt = "$Prompt"; Secure = [bool]$AsSecureString; Default = $default }
+        $Shared.Ask = @{ Id = $id; Prompt = "$Prompt"; Secure = [bool]$AsSecureString; Default = $default; Choices = @($script:AskChoices | Where-Object { $_ }); Link = "$($script:AskLink)" }
+        $script:AskChoices = @(); $script:AskLink = ''
+        $patience = if ([int]$Shared.AskWait -gt 0) { [int]$Shared.AskWait } else { 90 }
         $answer = $null
         $watch = [System.Diagnostics.Stopwatch]::StartNew()
         while ($null -eq $answer) {
             if ($Shared.Closing -or $Shared.Pause) { $answer = '' }
             elseif ($Shared.Answer -and $Shared.Answer.Id -eq $id) { $answer = "$($Shared.Answer.Text)" }
-            elseif ($watch.Elapsed.TotalSeconds -gt 90 -and $Shared.Others -gt 0) {
+            elseif ($watch.Elapsed.TotalSeconds -gt $patience -and $Shared.Others -gt 0) {
                 # Nobody is at the PC and more downloads are waiting: use the suggestion, or skip this one.
                 $answer = $default
-                Write-Warning "No answer for 90 seconds. $(if ($default) { "Using the suggestion: $default" } else { 'Going on without it' })."
+                Write-Warning "No answer for $(if ($patience -ge 120) { "$([int]($patience / 60)) minutes" } else { "$patience seconds" }). $(if ($default) { "Using the suggestion: $default" } else { 'Going on without it' })."
             }
             else { Start-Sleep -Milliseconds 100 }
         }
@@ -5149,7 +5176,10 @@ $WorkerScript = {
         elseif ($JobMode -in 'health', 'healthall') { Reset-Pause; if ($JobMode -eq 'health') { Test-Health $JobNames } else { Test-Health -All }; $Shared.Result = @{ Ok = $true; Damaged = $script:Damaged.ToArray(); Again = $script:FetchAgain.ToArray() } }
         elseif ($JobMode -eq 'try') { Reset-Pause; Import-Tries; foreach ($m in $list) { Test-Model $m; if ($Shared.Pause) { break } } }
         elseif ($JobMode -eq 'upkeep') { Reset-Pause; $Shared.Result = Invoke-Upkeep $Shared.Extra.Do $list }
-        elseif ($JobMode -eq 'alert') { try { Send-Alert $Shared.Extra.Text; $Shared.Result = "Last message sent at $(Get-Date -Format 'HH:mm')." } catch { $Shared.Result = "Not sent: $($_.Exception.Message)"; Write-Warning "Alert not sent: $($_.Exception.Message)" } }
+        elseif ($JobMode -eq 'alert') { try { $Shared.Gone = @(Send-Alert $Shared.Extra.Text "$($Shared.Extra.Only)"); $Shared.Result = "Last message sent at $(Get-Date -Format 'HH:mm')." } catch { $Shared.Result = "Not sent: $($_.Exception.Message)"; Write-Warning "Alert not sent: $($_.Exception.Message)" } }
+        elseif ($JobMode -eq 'link') { $Shared.Result = try { Read-Link $Shared.Extra.Link } catch { @{ error = "$($_.Exception.Message)" } } }
+        elseif ($JobMode -eq 'remoteon') { $Shared.Result = Connect-Tailscale $Shared.Extra.Port $Shared.Extra.Mine }
+        elseif ($JobMode -eq 'remoteoff') { Disconnect-Tailscale $Shared.Extra.Serve }
         elseif ($JobMode -eq 'about') { Reset-Pause; Update-About $list }
         elseif ($JobMode -eq 'importlm') { foreach ($m in $list) { Import-ToApp $m 'lmstudio' $true } }
         elseif ($JobMode -eq 'importollama') { foreach ($m in $list) { Import-ToApp $m 'ollama' $false } }
@@ -5317,6 +5347,7 @@ function Start-Slot($Item) {
     $shared.Gate = Test-GateWanted
     $shared.Proxy = $script:Proxy
     $shared.Dest = $Item.Dest
+    $shared.AskWait = Get-AskWait
     $shared.Extra = @{ Model = $Item.Model }
     $Item.State = 'active'
     $Item.Drop = $false
@@ -5815,6 +5846,8 @@ $WindowXaml = @'
             <Button x:Name="PauseButton" Content="Pause All (P)"/>
             <Button x:Name="StopButton" Content="Stop Task" IsEnabled="False" ToolTip="Stops the check, scan or test that is running. Downloads are not affected."/>
             <Button x:Name="ResumeButton" Content="Resume Unfinished"/>
+            <Button x:Name="LinkButton" Content="Add by Link... (N)" ToolTip="Paste a link from Hugging Face or GitHub, or a direct link to a file"/>
+            <Button x:Name="RemoteButton" Content="Phone Remote... (W)" ToolTip="See and control your downloads from your phone"/>
             <Button x:Name="VerifyButton" Content="Verify Selected"/>
             <TextBlock Style="{StaticResource SideHeading}" Text="Save space"/>
             <Button x:Name="PackButton" Content="Pack Ticked Now"/>
@@ -5997,6 +6030,7 @@ function Set-Theme([string]$Name) {
 
 function Add-Log([string]$Line) {
     $script:Recent.Add($Line)
+    Add-WebLog $Line
     while ($script:Recent.Count -gt 60) { $script:Recent.RemoveAt(0) }
     $script:UI.LogBox.AppendText("$Line`r`n")
     $script:UI.LogBox.ScrollToEnd()
@@ -6017,7 +6051,8 @@ function Confirm-Message([string]$Text) {
 }
 
 # Returns what was typed, or '' on Cancel.
-function Show-InputDialog([string]$Prompt, [bool]$Secure, [string]$Default = '') {
+# Pending = the question of a download: the dialog closes by itself when it is answered on the phone. YesNo = two buttons, answer y or ''.
+function Show-InputDialog([string]$Prompt, [bool]$Secure, [string]$Default = '', $Pending = $null, [bool]$YesNo = $false) {
     $dialog = [System.Windows.Markup.XamlReader]::Parse($DialogXaml)
     $dialog.Resources.MergedDictionaries.Add($script:Window.Resources)
     $dialog.Background = $script:Window.Resources['Panel']
@@ -6033,8 +6068,12 @@ function Show-InputDialog([string]$Prompt, [bool]$Secure, [string]$Default = '')
     $answer.SelectAll()
     if ($Secure) { $answer.Visibility = 'Collapsed'; $secret.Visibility = 'Visible'; $null = $secret.Focus() }
     else { $null = $answer.Focus() }
+    if ($YesNo) { $answer.Visibility = 'Collapsed'; $dialog.FindName('OkButton').Content = 'Yes'; $dialog.FindName('CancelButton').Content = 'No'; $null = $dialog.FindName('OkButton').Focus() }
     $dialog.FindName('OkButton').Add_Click({ [System.Windows.Window]::GetWindow($this).DialogResult = $true })
-    if (-not $dialog.ShowDialog()) { return '' }
+    if ($Pending) { $script:AskDialog = @{ Window = $dialog; Shared = $Pending.Shared; Id = $Pending.Ask.Id } }
+    try { $yes = $dialog.ShowDialog() } finally { $script:AskDialog = $null }
+    if (-not $yes) { return '' }
+    if ($YesNo) { return 'y' }
     if ($Secure) { return $secret.Password }
     return $answer.Text
 }
@@ -6047,13 +6086,13 @@ function Resolve-Ask {
     $answer = ''
     try {
         Read-LogQueue
-        if ($ask.Prompt -match '\[(y/N|Y/n)\]') { $answer = if (Confirm-Message ($ask.Prompt -replace '\s*\[(y/N|Y/n)\]', '')) { 'y' } else { 'n' } }
-        else { $answer = Show-InputDialog $ask.Prompt $ask.Secure "$($ask.Default)" }
+        if ($ask.Prompt -match '\[(y/N|Y/n)\]') { $answer = if (Show-InputDialog ($ask.Prompt -replace '\s*\[(y/N|Y/n)\]', '') $false '' $pending $true) { 'y' } else { 'n' } }
+        else { $answer = Show-InputDialog $ask.Prompt $ask.Secure "$($ask.Default)" $pending }
     }
     finally {
         # Always answer, or the worker would wait. The number keeps a late answer from landing on the next question.
-        if ($pending.Shared.Ask -and $pending.Shared.Ask.Id -eq $ask.Id) { $pending.Shared.Ask = $null }
-        $pending.Shared.Answer = @{ Id = $ask.Id; Text = "$answer" }
+        # When the question is gone, the phone or the clock was faster, and their answer stands.
+        if ($pending.Shared.Ask -and $pending.Shared.Ask.Id -eq $ask.Id) { $pending.Shared.Ask = $null; $pending.Shared.Answer = @{ Id = $ask.Id; Text = "$answer" } }
     }
 }
 
@@ -6634,6 +6673,7 @@ function Complete-Job {
     $script:UI.StatusText.Text = if (-not $script:Shared.Pause) { 'Finished. Details are in the status log.' } else { 'Stopped.' }
     if (-not $script:Shared.Pause -and -not $script:Warned) { $script:UI.Progress.Value = 100 }
     Complete-JobResult $job
+    $script:ListVersion++; $script:SeenVersion = $script:ListVersion
     if ($job.Mode -eq 'stats') { Update-Cards; Add-Log "Download counts from Hugging Face, $script:StatsDate." }
     if ($job.Mode -eq 'hw') { Update-HwText; Update-Cards; if ($script:ShowPc) { $script:ShowPc = $false; Show-Pc } }
     if ($job.Mode -eq 'speed') { $script:UI.EngineBox.SelectedIndex = @($EngineNames.Keys).IndexOf($script:Downloader) }
@@ -6717,7 +6757,7 @@ function Add-FoundCards {
 
 function Add-TrendCards {
     $ticked = @(Get-CheckedModels | ForEach-Object { $_.Name })
-    foreach ($card in @($script:Cards | Where-Object { [int]$_.Tag -ge 5000 -and [int]$_.Tag -lt 20000 })) { if ($card.Parent) { $card.Parent.Children.Remove($card) }; $null = $script:Cards.Remove($card) }
+    foreach ($card in @($script:Cards | Where-Object { [int]$_.Tag -ge 5000 -and [int]$_.Tag -lt 20000 -and $ByNo[[int]$_.Tag].Category -ne $LinkCategory })) { if ($card.Parent) { $card.Parent.Children.Remove($card) }; $null = $script:Cards.Remove($card) }
     foreach ($group in @($script:Groups | Where-Object { $_.Name -eq 'Trending now' })) { $script:UI.Content.Children.Remove($group.Box); $null = $script:Groups.Remove($group) }
     if (@($Models | Where-Object { $_.Category -eq 'Trending now' }).Count) { New-CardGroup 'Trending now' }
     foreach ($card in $script:Cards) { if ([int]$card.Tag -ge 5000 -and $ticked -contains $ByNo[[int]$card.Tag].Name) { $card.IsChecked = $true } }
@@ -6899,6 +6939,8 @@ function Show-Window {
     $script:UI.ResumeButton.Add_Click({ if (Resume-All) { Show-ManagerAfter } else { Show-Message 'Nothing to resume.' } })
     $script:UI.PauseButton.Add_Click({ Switch-Going })
     $script:UI.StopButton.Add_Click({ $script:Shared.Pause = $true; $script:UI.StatusText.Text = 'Stopping...' })
+    $script:UI.LinkButton.Add_Click({ Show-LinkInput })
+    $script:UI.RemoteButton.Add_Click({ Show-Remote })
     $script:UI.ManagerButton.Add_Click({ Show-Manager (-not ($script:Manager -and $script:Manager.IsVisible)) })
     $script:UI.HelpButton.Add_Click({ Show-HelpText })
     $script:UI.TrendButton.Add_Click({ $script:UI.TabTrending.IsChecked = $true; Start-Task 'trending' @() })
@@ -6914,7 +6956,7 @@ function Show-Window {
             if (-not (Set-Proxy $text)) { Show-Message 'Type it like this: http://address:port or socks5://address:port'; return }
             Save-UiSettings; Update-ProxyText; Start-Task 'proxy' @()
         })
-    $script:Window.Add_ContentRendered({ if (-not $script:HwTried) { $script:HwTried = $true; Start-Meter; Set-RefreshTask; $script:RefreshSeen = "$((Get-RefreshState).at)"; if ((Test-HwStale) -and -not $script:Job) { Start-Task 'hw' @() } } })
+    $script:Window.Add_ContentRendered({ if (-not $script:HwTried) { $script:HwTried = $true; Start-Meter; Set-RefreshTask; $script:RefreshSeen = "$((Get-RefreshState).at)"; if ($script:RemoteOn) { try { Start-WebServer; Start-Remote } catch { Add-Log "WARNING: Phone remote: $($_.Exception.Message)" } }; if ((Test-HwStale) -and -not $script:Job) { Start-Task 'hw' @() } } })
     $script:UI.SumButton.Add_Click({ Show-Sums })
     $script:UI.ArchiveButton.Add_Click({ Show-Archive })
     $script:UI.RefreshButton.Add_Click({ if (-not $script:Refresher) { Start-Refresh -Now } })
@@ -6953,7 +6995,7 @@ function Show-Window {
     $script:UI.HwEditButton.Add_Click({
             $text = Show-InputDialog 'Type your video memory and computer memory in GB, for example:  24 64' $false
             if (-not "$text".Trim()) { return }
-            if (Set-HardwareByHand $text) { Update-HwText; Update-Cards; Add-Log "This PC: $((Get-HardwareText) -replace "`n", ' - ')" } else { Show-Message 'Type one or two numbers, for example 24 64.' }
+            if (Set-HardwareByHand $text) { $script:ListVersion++; $script:SeenVersion = $script:ListVersion; Update-HwText; Update-Cards; Add-Log "This PC: $((Get-HardwareText) -replace "`n", ' - ')" } else { Show-Message 'Type one or two numbers, for example 24 64.' }
         })
     $script:UI.OptionsButton.Add_Click({ Show-Options })
     $script:UI.UpdatesButton.Add_Click({ Start-Task 'updates' @() })
@@ -7025,6 +7067,8 @@ function Show-Window {
                     'C' { Invoke-Button 'ClearButton' }
                     'M' { Invoke-Button 'SumButton' }
                     'K' { Invoke-Button 'ArchiveButton' }
+                    'N' { Invoke-Button 'LinkButton' }
+                    'W' { Invoke-Button 'RemoteButton' }
                     'G' { Invoke-Button 'HwButton' }
                     'E' { $open = -not @($script:Groups | Where-Object { $_.Panel.Visibility -eq 'Visible' }).Count; foreach ($g in $script:Groups) { Set-GroupOpen $g.Header $open } }
                     'L' { $script:UI.LogSwitch.IsChecked = -not $script:UI.LogSwitch.IsChecked }
@@ -7056,6 +7100,8 @@ function Show-Window {
                 }
                 if (Update-Slots) { Update-Marks; $script:RoomAt = $null; Update-Manager }
                 if (Get-PendingAsk) { Resolve-Ask }
+                if ($script:LinkMine -and $script:LinkView -and $script:LinkView.state -ne 'busy') { Show-LinkChoice }
+                if ($script:SyncWindow) { $script:SyncWindow = $false; Sync-Window }
                 $script:TickNo++
                 if ($script:TickNo % 5 -eq 0) {    # once a second
                     if (Test-ShowAsked) { if ($script:Window.WindowState -eq 'Minimized') { $script:Window.WindowState = 'Normal' }; $null = $script:Window.Activate() }
@@ -7065,7 +7111,7 @@ function Show-Window {
                     Update-MeterPanel
                     if (Update-Keeper) { Update-Marks }
                     Update-Alerts
-                    if (Update-Refresher) { Add-FoundCards; Add-TrendCards; Update-Cards; Set-Order; Update-Marks; Update-View }
+                    if (Update-Refresher) { $script:ListVersion++; $script:SeenVersion = $script:ListVersion; Add-LinkCards; Add-FoundCards; Add-TrendCards; Update-Cards; Set-Order; Update-Marks; Update-View }
                     $script:UI.RefreshText.Text = if ($script:Refresher -and $script:Refresher.Shared.Status) { "$($script:Refresher.Shared.Status)" } else { Get-RefreshText }
                     if (-not $script:Job -and $script:Slots.Count) {
                         $v = Get-QueueView | Where-Object { $_.State -in 'active', 'pausing', 'finishing' } | Sort-Object { $_.State -eq 'finishing' } | Select-Object -First 1
@@ -7078,10 +7124,16 @@ function Show-Window {
         })
     $script:TickNo = 0
     $timer.Start()
+    $script:RemoteTimer = [System.Windows.Threading.DispatcherTimer]::new()
+    $script:RemoteTimer.Interval = [TimeSpan]::FromMilliseconds(100)
+    $script:RemoteTimer.Add_Tick({ try { Update-WindowRemote } catch { Add-Log "WARNING: $($_.Exception.Message)" } })
+    $script:RemoteTimer.Start()
     $script:Window.Add_ContentRendered({ if (-not $script:Shown) { $script:Shown = $true; if ($script:Going) { Show-Manager }; if ($script:FoldersDue) { Show-Folders } } })
 
     $script:Window.Add_Closing({
             if ($script:Job) { $script:Shared.Closing = $true; $script:Shared.Pause = $true; $null = $script:Job.Handle.AsyncWaitHandle.WaitOne(8000) }
+            $script:RemoteTimer.Stop(); $script:Leaving = $true
+            Stop-WebServer
             Stop-AllSlots    # lets curl and the others stop, and records the downloads as paused
             Save-UiSettings
         })
@@ -7094,17 +7146,36 @@ function Show-Window {
 # A very small web server for the page in AI-Model-List.html. It listens on this PC only (127.0.0.1), so no other computer can
 # reach it. Every request needs a key that is made fresh at each start and handed to the page in its address. Names of other
 # hosts are refused, which stops a web site from reaching in through the browser.
+# With the phone remote on, your own phone gets in as well, through Tailscale and with a key of its own (see the phone remote part).
+$script:WebServer = $null
+$script:Reply = @{ Zip = $false }
+$script:ListCache = @{ Version = -1; Body = $null }
+$script:PageCache = @{ At = $null; Plain = $null; Zip = $null }
 
 function Send-Reply($Client, [int]$Code, [string]$Type, [byte[]]$Body) {
     $reason = @{ 200 = 'OK'; 400 = 'Bad Request'; 403 = 'Forbidden'; 404 = 'Not Found'; 500 = 'Error' }[$Code]
-    $head = "HTTP/1.1 $Code $reason`r`nContent-Type: $Type`r`nContent-Length: $($Body.Length)`r`nCache-Control: no-store`r`nX-Content-Type-Options: nosniff`r`n" +
-    "X-Frame-Options: DENY`r`nReferrer-Policy: no-referrer`r`nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:`r`nConnection: close`r`n`r`n"
+    $packed = ''
+    if ($script:Reply.Zip -and $Body.Length -gt 1200 -and $Type -notlike 'image/*') { $Body = if ([object]::ReferenceEquals($Body, $script:PageCache.Plain)) { $script:PageCache.Zip } else { Compress-Reply $Body }; $packed = "Content-Encoding: gzip`r`n" }
+    $head = "HTTP/1.1 $Code $reason`r`nContent-Type: $Type`r`nContent-Length: $($Body.Length)`r`n${packed}Cache-Control: no-store`r`nX-Content-Type-Options: nosniff`r`n" +
+    "X-Frame-Options: DENY`r`nReferrer-Policy: no-referrer`r`nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'`r`nConnection: close`r`n`r`n"
     $stream = $Client.GetStream()
     $stream.WriteTimeout = 10000
     $bytes = [Text.Encoding]::ASCII.GetBytes($head)
     $stream.Write($bytes, 0, $bytes.Length)
     $stream.Write($Body, 0, $Body.Length)
     $stream.Flush()
+}
+
+# Over the mobile network the list is six times smaller this way.
+function Compress-Reply([byte[]]$Body) {
+    $to = [IO.MemoryStream]::new(); $zip = [IO.Compression.GZipStream]::new($to, [IO.Compression.CompressionLevel]::Fastest)
+    $zip.Write($Body, 0, $Body.Length); $zip.Dispose()
+    , $to.ToArray()
+}
+function Get-WebPageBytes {
+    $at = [IO.File]::GetLastWriteTimeUtc($WebPagePath)
+    if ($script:PageCache.At -ne $at) { $plain = [IO.File]::ReadAllBytes($WebPagePath); $script:PageCache = @{ At = $at; Plain = $plain; Zip = (Compress-Reply $plain) } }
+    , $script:PageCache.Plain
 }
 
 function Send-Json($Client, $Data, [int]$Code = 200) {
@@ -7293,7 +7364,9 @@ function Get-WebState([long]$Since) {
         connections = $script:Connections; limit = $script:LimitMBps; max = $script:MaxActive; archive = $script:Archive; going = $script:Going; rest = (Get-RestAction)
         startAt = $(if ($script:StartAt) { $script:StartAt.ToString('ddd HH:mm') } else { '' }); net = @(Get-NetLines); netAllow = $script:NetAllow; anyway = [bool]$script:Anyway; watch = Get-WatchText; slow = @($script:SlowReport); dmAfter = (Get-Opt 'dmAfter')
         job = $(if ($script:Job) { @{ mode = $script:Job.Mode; status = "$($script:Shared.Status)"; percent = [int]$script:Shared.Percent } } else { $null })
-        ask = $(if ($ask) { @{ id = $ask.Ask.Id; prompt = $ask.Ask.Prompt; secure = $ask.Ask.Secure; default = $ask.Ask.Default } } else { $null })
+        ask = $(if ($ask) { @{ id = $ask.Ask.Id; prompt = $ask.Ask.Prompt; secure = $ask.Ask.Secure; default = $ask.Ask.Default; choices = @($ask.Ask.Choices); link = "$($ask.Ask.Link)" } } else { $null })
+        adding = Get-LinkView; window = [bool]$script:Window
+        remote = [ordered]@{ on = $script:RemoteOn; state = $script:Remote.State; you = $script:Caller; name = "$($script:Phone.name)"; push = [bool]$script:Phone.sub }
         queue = $queueNow; peek = $peek; finished = @($script:Finished | Select-Object -First 12 | ForEach-Object { @{ name = $_.Name; size = $_.Size; result = $_.Result; at = $_.At.ToString('HH:mm') } })
         check = $script:LastCheck; listed = $script:LastListed
         foldersDue = $script:FoldersDue; temp = $script:Temp; roots = @(Get-Roots)
@@ -7306,7 +7379,7 @@ function Get-WebState([long]$Since) {
 function Start-WebJob([string]$Mode, [string[]]$Names) {
     if ($script:Job) { throw 'Another task is still running. Wait for it, or press Stop task.' }
     if ($Mode -eq 'speed' -and $script:Slots.Count) { throw 'Pause the downloads first, or the test cannot measure anything.' }
-    Start-Worker $Mode $Names
+    if ($script:Window) { Start-Task $Mode $Names } else { Start-Worker $Mode $Names }
 }
 
 # Everything a button on the page can do. Only list numbers and fixed words are accepted, never a command or a path to run.
@@ -7314,6 +7387,10 @@ function Invoke-WebAction($In) {
     $names = @(foreach ($n in @($In.nos)) { if (($n -as [int]) -and $ByNo.ContainsKey([int]$n)) { $ByNo[[int]$n].Name } })
     $op = "$($In.op)"
     switch ($op) {
+        { $_ -in 'remoteon', 'remoteoff', 'remotecode', 'remotedrop', 'pushon', 'pushoff', 'pushtest', 'forget' } { return (Invoke-RemoteAction $op $In) }
+        'link' { Start-Link "$($In.url)"; return '' }
+        'linkadd' { return (Add-Link "$($In.id)" $In.picks) }
+        'linkdrop' { $script:LinkView = $null; return '' }
         'download' { if (-not $names.Count) { throw 'Tick something first.' }; $n = Add-Downloads $names; return "$n added to the queue." }
         'resume' { $n = Resume-All; return $(if ($n) { "$n in the queue." } else { 'Nothing to resume.' }) }
         { $_ -in 'pause', 'play', 'top', 'remove' } { if ((Get-QueueItem "$($In.name)") -or ($script:Packing -and $script:Packing.Name -eq "$($In.name)")) { Invoke-QueueAction $op "$($In.name)" }; return '' }
@@ -7365,21 +7442,58 @@ function Invoke-WebAction($In) {
         }
         'folder' { $m = Set-Folders "$($In.value)" $script:Temp $script:AskFolders; $script:ListVersion++; return $m }
         'openfolder' { Invoke-Item -LiteralPath $script:Root; return '' }
-        'quit' { $script:WebOpen = $false; return 'Closed. You can close this tab.' }
+        'quit' { $script:WebOpen = $false; $script:QuitAsked = $true; return $(if ($script:Caller -eq 'phone') { 'The downloader is closed. Start it again at the PC.' } else { 'Closed. You can close this tab.' }) }
     }
     throw 'Unknown request.'
+}
+
+# Who is asking: 'pc' (the browser here), 'phone' (yours, through Tailscale) or '' (nobody we know).
+function Get-WebCaller($Request, [int]$WebPort) {
+    $h = $Request.Headers
+    $through = @($h.Keys | Where-Object { $_ -like 'tailscale-*' -or $_ -like 'x-forwarded-*' -or $_ -in 'forwarded', 'via' }).Count
+    if ($h['host'] -in "127.0.0.1:$WebPort", "localhost:$WebPort") { return $(if ($through) { '' } else { 'pc' }) }
+    if ($script:RemoteOn -and $script:Remote.State -eq 'on' -and $script:Remote.Login -and -not $h.ContainsKey('tailscale-funnel-request') -and
+        "$($h['host'])" -eq $script:Remote.Host -and "$($h['tailscale-user-login'])" -eq $script:Remote.Login) { return 'phone' }
+    ''
 }
 
 function Invoke-WebRequestHandler($Client, [string]$Key, [int]$WebPort) {
     $request = Read-Request $Client
     if (-not $request) { return }
-    if ($request.Headers['host'] -notin "127.0.0.1:$WebPort", "localhost:$WebPort") { Send-Json $Client @{ error = 'Not allowed.' } 403; return }
+    $script:Phone = $null
+    $script:Caller = Get-WebCaller $request $WebPort
+    $script:Reply.Zip = $script:Caller -eq 'phone' -and "$($request.Headers['accept-encoding'])" -match '\bgzip\b'
+    if (-not $script:Caller) { Send-Json $Client @{ error = 'Not allowed.' } 403; return }
     $path, $query = $request.Path -split '\?', 2
-    if ($request.Method -eq 'GET' -and $path -eq '/') { Send-Reply $Client 200 'text/html; charset=utf-8' ([IO.File]::ReadAllBytes($WebPagePath)); return }
+    if ($request.Method -eq 'GET' -and $path -eq '/') { Send-Reply $Client 200 'text/html; charset=utf-8' (Get-WebPageBytes); return }
+    if ($script:Caller -eq 'phone') {
+        if ($request.Method -eq 'GET' -and $path -eq '/sw.js') { Send-Reply $Client 200 'text/javascript; charset=utf-8' ([Text.Encoding]::UTF8.GetBytes($PhoneWorker)); return }
+        if ($request.Method -eq 'GET' -and $path -eq '/icon.png') { Send-Reply $Client 200 'image/png' ([Convert]::FromBase64String($PhoneIcon)); return }
+        if ($request.Method -eq 'GET' -and $path -eq '/app.webmanifest') {
+            $code = if ("$query" -match '^k=([0-9a-f]{64})$') { $Matches[1] } else { '' }
+            if (-not (Find-Phone $code)) { Send-Json $Client @{ error = 'Not paired.' } 403; return }
+            Send-Reply $Client 200 'application/manifest+json; charset=utf-8' ([Text.Encoding]::UTF8.GetBytes((Get-PhoneManifest $code))); return
+        }
+        if ($request.Method -eq 'POST' -and $path -eq '/api/pair') {
+            try { $in = $request.Body | ConvertFrom-Json; Send-Json $Client @{ key = Add-Phone "$($in.code)" "$($in.name)" } } catch { Send-Json $Client @{ error = "$($_.Exception.Message)" } 400 }
+            return
+        }
+    }
     if ($path -notlike '/api/*') { Send-Json $Client @{ error = 'Not found.' } 404; return }
-    if (-not (Test-SameText "$($request.Headers['x-key'])" $Key)) { Send-Json $Client @{ error = 'This tab has an old key. Open the page again with Start Web Page.' } 403; return }
+    if ($script:Caller -eq 'phone') {
+        $script:Phone = Find-Phone "$($request.Headers['x-key'])"
+        if (-not $script:Phone) { Send-Json $Client @{ error = 'This phone is not paired any more. Scan the code on the PC again.'; pair = $true } 403; return }
+        $script:PhoneSeen[$script:Phone.id] = [DateTime]::UtcNow
+        if ($path -eq '/api/state') { $script:PhoneLook = [DateTime]::UtcNow }
+    }
+    elseif (-not (Test-SameText "$($request.Headers['x-key'])" $Key)) { Send-Json $Client @{ error = 'This tab has an old key. Open the page again with Start Web Page.' } 403; return }
     try {
-        if ($request.Method -eq 'GET' -and $path -eq '/api/list') { Send-Json $Client @{ version = $script:ListVersion; models = @($Models | ForEach-Object { Get-WebModel $_ }); sites = $TrendSites }; return }
+        if ($request.Method -eq 'GET' -and $path -eq '/api/list') {
+            if ($script:ListCache.Version -ne $script:ListVersion) { $script:ListCache = @{ Version = $script:ListVersion; Body = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject @{ version = $script:ListVersion; models = @($Models | ForEach-Object { Get-WebModel $_ }); sites = $TrendSites } -Depth 7 -Compress)) } }
+            Send-Reply $Client 200 'application/json; charset=utf-8' $script:ListCache.Body; return
+        }
+        if ($request.Method -eq 'GET' -and $path -eq '/api/remote' -and $script:Caller -eq 'pc') { Send-Json $Client (Get-RemoteView); return }
+        if ($request.Method -eq 'GET' -and $path -eq '/api/push' -and $script:Caller -eq 'phone') { Send-Json $Client @{ key = Get-VapidPublic }; return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/state') { $since = 0L; if ($query -match '^since=(\d{1,15})$') { $since = [long]$Matches[1] }; Send-Json $Client (Get-WebState $since); return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/folders') { Send-Json $Client (Get-FolderChoices); return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/archive') { Send-Json $Client (Get-ArchiveView); return }
@@ -7388,7 +7502,7 @@ function Invoke-WebRequestHandler($Client, [string]$Key, [int]$WebPort) {
         if ($request.Method -eq 'POST' -and $path -eq '/api/room') { Send-Json $Client (Get-Room @(foreach ($n in ($request.Body | ConvertFrom-Json).nos) { if ($n -as [int] -and $ByNo[[int]$n]) { $ByNo[[int]$n] } })); return }
         if ($request.Method -eq 'POST' -and $path -eq '/api/parts') { Send-Json $Client @{ items = @(foreach ($n in @(($request.Body | ConvertFrom-Json).names | Select-Object -First 200)) { Get-ItemFiles "$n" }) }; return }
         if ($request.Method -eq 'POST' -and $path -eq '/api/browse') { Send-Json $Client (Get-FolderView "$(($request.Body | ConvertFrom-Json).path)"); return }
-        if ($request.Method -eq 'POST' -and $path -eq '/api/do') { $message = Invoke-WebAction ($request.Body | ConvertFrom-Json); Send-Json $Client @{ ok = $true; message = "$message" }; return }
+        if ($request.Method -eq 'POST' -and $path -eq '/api/do') { $message = Invoke-WebAction ($request.Body | ConvertFrom-Json); if ($script:Window) { $script:SyncWindow = $true }; Send-Json $Client @{ ok = $true; message = "$message" }; return }
         Send-Json $Client @{ error = 'Not found.' } 404
     }
     catch { Send-Json $Client @{ error = "$($_.Exception.Message)" } 400 }
@@ -7421,19 +7535,55 @@ function Complete-JobResult($Job) {
 }
 
 $WebPagePath = Join-Path (Split-Path -Parent $ScriptFile) 'AI-Model-List.html'
-function Start-WebPage([switch]$NoBrowser) {
+$script:ListVersion = 1
+$script:WebLog = [System.Collections.Generic.List[string]]::new()
+$script:LogStart = 0L
+$script:QuitAsked = $false
+$script:SyncWindow = $false
+function Add-WebLog([string]$Line) {
+    $script:WebLog.Add("$(Get-Date -Format 'HH:mm')  $("$Line".Trim())")
+    if ($script:WebLog.Count -gt 1500) { $script:WebLog.RemoveRange(0, 500); $script:LogStart += 500 }
+}
+# The page always has it; the window only while the phone remote is on.
+function Start-WebServer {
+    if ($script:WebServer) { return }
     if (-not [IO.File]::Exists($WebPagePath)) { throw "The page is missing: $WebPagePath" }
-    $listener = $null
+    $listener = $null; $at = 0
     foreach ($p in $Port..($Port + 20)) {
-        try { $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $p); $listener.Start(); $WebPort = $p; break } catch { $listener = $null }
+        try { $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $p); $listener.Start(); $at = $p; break } catch { $listener = $null }
     }
     if (-not $listener) { throw "No free port between $Port and $($Port + 20)." }
     $key = [Convert]::ToHexString([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(24)).ToLowerInvariant()
-    $address = "http://127.0.0.1:$WebPort/#key=$key"
+    $script:WebServer = @{ Listener = $listener; Port = $at; Key = $key; Waiting = [System.Collections.Generic.List[object]]::new() }
+}
+# Answers what has come in. True = there was something to do.
+function Update-WebServer {
+    $s = $script:WebServer; if (-not $s) { return $false }
+    $busy = $false
+    while ($s.Listener.Pending()) { $s.Waiting.Add(@{ Client = $s.Listener.AcceptTcpClient(); Since = [DateTime]::UtcNow }) }
+    foreach ($w in @($s.Waiting)) {
+        # Browsers open spare connections and say nothing on them; those must not hold up the rest.
+        $ready = $false
+        try { $ready = $w.Client.Available -gt 0 } catch { Write-Verbose 'Connection gone.' }
+        if (-not $ready -and ([DateTime]::UtcNow - $w.Since).TotalSeconds -lt 8) { continue }
+        $null = $s.Waiting.Remove($w)
+        $busy = $true
+        try { if ($ready) { Invoke-WebRequestHandler $w.Client $s.Key $s.Port } } catch { Write-Verbose "Request failed: $($_.Exception.Message)" } finally { $w.Client.Dispose() }
+    }
+    $busy
+}
+function Stop-WebServer {
+    if (-not $script:WebServer) { return }
+    Stop-Remote -Wait
+    $script:WebServer.Listener.Stop()
+    foreach ($w in $script:WebServer.Waiting) { $w.Client.Dispose() }
+    $script:WebServer = $null
+}
+
+function Start-WebPage([switch]$NoBrowser) {
+    Start-WebServer
+    $address = "http://127.0.0.1:$($script:WebServer.Port)/#key=$($script:WebServer.Key)"
     $script:WebOpen = $true
-    $script:ListVersion = 1
-    $script:WebLog = [System.Collections.Generic.List[string]]::new()
-    $script:LogStart = 0L
     Update-HaveInfo
     Write-Host ''
     Write-Host 'The web page is running. Keep this window open; you may minimise it.' -ForegroundColor Green
@@ -7444,27 +7594,13 @@ function Start-WebPage([switch]$NoBrowser) {
     Start-Meter
     Set-RefreshTask
     $script:RefreshSeen = "$((Get-RefreshState).at)"
-    $waiting = [System.Collections.Generic.List[object]]::new()
+    if ($script:RemoteOn) { Start-Remote }
     $lastLook = [DateTime]::UtcNow; $tick = [DateTime]::MinValue
     try {
         while ($script:WebOpen) {
-            $busy = $false
-            while ($listener.Pending()) { $waiting.Add(@{ Client = $listener.AcceptTcpClient(); Since = [DateTime]::UtcNow }) }
-            foreach ($w in @($waiting)) {
-                # Browsers open spare connections and say nothing on them; those must not hold up the rest.
-                $ready = $false
-                try { $ready = $w.Client.Available -gt 0 } catch { Write-Verbose 'Connection gone.' }
-                if (-not $ready -and ([DateTime]::UtcNow - $w.Since).TotalSeconds -lt 8) { continue }
-                $null = $waiting.Remove($w)
-                $busy = $true
-                try { if ($ready) { Invoke-WebRequestHandler $w.Client $key $WebPort } } catch { Write-Verbose "Request failed: $($_.Exception.Message)" } finally { $w.Client.Dispose() }
-            }
+            $busy = Update-WebServer
             $line = $null
-            while ($script:Shared.Log.TryDequeue([ref]$line)) {
-                if (-not "$line".Trim()) { continue }
-                $script:WebLog.Add("$(Get-Date -Format 'HH:mm')  $("$line".Trim())")
-                if ($script:WebLog.Count -gt 1500) { $script:WebLog.RemoveRange(0, 500); $script:LogStart += 500 }
-            }
+            while ($script:Shared.Log.TryDequeue([ref]$line)) { if ("$line".Trim()) { Add-WebLog $line } }
             if ($script:Job -and $script:Job.Handle.IsCompleted) {
                 $job = $script:Job
                 Close-Worker $job
@@ -7473,14 +7609,14 @@ function Start-WebPage([switch]$NoBrowser) {
                 Update-HaveInfo
                 $script:ListVersion++
             }
-            if (([DateTime]::UtcNow - $tick).TotalMilliseconds -gt 900) { $tick = [DateTime]::UtcNow; if (Test-ShowAsked) { Open-Page $address }; if (Update-Refresher) { $script:ListVersion++ }; if (Update-Keeper) { Update-HaveInfo }; Update-Alerts }
+            if (([DateTime]::UtcNow - $tick).TotalMilliseconds -gt 900) { $tick = [DateTime]::UtcNow; if (Test-ShowAsked) { Open-Page $address }; if (Update-Refresher) { $script:ListVersion++ }; if (Update-Keeper) { Update-HaveInfo }; Update-Alerts; Update-Remote; $null = Update-Link }
             if (Update-Slots) { Update-HaveInfo; $lastLook = [DateTime]::UtcNow }
             elseif (([DateTime]::UtcNow - $lastLook).TotalSeconds -gt 60) { Update-HaveInfo; $lastLook = [DateTime]::UtcNow }
             if (-not $busy) { Start-Sleep -Milliseconds 40 }
         }
     }
     finally {
-        $listener.Stop()
+        Stop-WebServer
         Write-Host 'Closing. Downloads are paused and kept.'
         if ($script:Job) { $script:Shared.Closing = $true; $script:Shared.Pause = $true; $null = $script:Job.Handle.AsyncWaitHandle.WaitOne(8000) }
         Stop-AllSlots

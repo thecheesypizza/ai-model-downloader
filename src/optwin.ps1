@@ -130,6 +130,20 @@ function Update-OptNow {
     $ui.AnywayButton.Visibility = if (-not $script:NetAllow -or $script:Anyway) { 'Visible' } else { 'Collapsed' }
     $ui.AnywayButton.Content = if ($script:Anyway) { 'Back to the timetable' } else { 'Download now anyway' }
 }
+function Update-OptFields {
+    $script:OptFilling = $true
+    try {
+        $ui = $script:OptUI
+        $script:OptTable = Get-Timetable | ConvertTo-Json -Depth 5 | ConvertFrom-Json; $script:OptTable.rows = @($script:OptTable.rows)
+        Update-OptRows
+        $ui.LimitText.Text = $script:LimitMBps.ToString([cultureinfo]::InvariantCulture)
+        $ui.StartBox.Text = if ($script:StartAt) { $script:StartAt.ToString('yyyy-MM-dd HH:mm') } else { '' }; $ui.StartBox.Tag = $ui.StartBox.Text
+        $ui.StopBox.Text = if ($script:EndAt) { $script:EndAt.ToString('yyyy-MM-dd HH:mm') } else { '' }; $ui.StopBox.Tag = $ui.StopBox.Text
+        $ui.AskFoldersBox.IsChecked = $script:AskFolders
+        Set-OptStatus '' $false
+    }
+    finally { $script:OptFilling = $false }
+}
 function Show-Options {
     if (-not $script:OptWindow) {
         $w = [System.Windows.Markup.XamlReader]::Parse($OptionsXaml)
@@ -155,6 +169,8 @@ function Show-Options {
         }
         $after = [System.Windows.Controls.StackPanel]::new(); foreach ($o in ($PanelSpec | Where-Object { $_.id -eq 'after' }).items) { foreach ($c in New-OptControl $o) { $null = $after.Children.Add($c) } }
         $null = $ui.PageDownloads.Children.Add($after)
+        $phone = [System.Windows.Controls.StackPanel]::new(); $phone.Margin = [System.Windows.Thickness]::new(0, 14, 0, 0); foreach ($o in ($PanelSpec | Where-Object { $_.id -eq 'phone' }).items) { foreach ($c in New-OptControl $o) { $null = $phone.Children.Add($c) } }
+        $null = $ui.PageDownloads.Children.Add($phone)
         foreach ($o in ($PanelSpec | Where-Object { $_.id -eq 'speed' }).items) { foreach ($c in New-OptControl $o) { $null = $ui.SpeedItems.Children.Add($c) } }
         foreach ($o in ($PanelSpec | Where-Object { $_.id -eq 'slow' }).items) { foreach ($c in New-OptControl $o) { $null = $ui.SlowItems.Children.Add($c) } }
         foreach ($v in 0, 1, 2, 5, 10, 25, 50) { $null = $ui.LimitQuick.Children.Add((New-OptButton $(if ($v) { "$v MB/s" } else { 'No limit' }) $v { $v = $this.Tag; $script:OptUI.LimitText.Text = "$v"; Invoke-OptChange { Set-Limit $v } })) }
@@ -173,18 +189,7 @@ function Show-Options {
         $ui.FoldersButton.Add_Click({ Show-Folders; Update-OptNow })
         $ui.AskFoldersBox.Add_Click({ $script:AskFolders = [bool]$this.IsChecked; Save-Config; Set-OptStatus 'Saved.' $false })
     }
-    $script:OptFilling = $true
-    try {
-        $ui = $script:OptUI
-        $script:OptTable = Get-Timetable | ConvertTo-Json -Depth 5 | ConvertFrom-Json; $script:OptTable.rows = @($script:OptTable.rows)
-        Update-OptRows
-        $ui.LimitText.Text = $script:LimitMBps.ToString([cultureinfo]::InvariantCulture)
-        $ui.StartBox.Text = if ($script:StartAt) { $script:StartAt.ToString('yyyy-MM-dd HH:mm') } else { '' }; $ui.StartBox.Tag = $ui.StartBox.Text
-        $ui.StopBox.Text = if ($script:EndAt) { $script:EndAt.ToString('yyyy-MM-dd HH:mm') } else { '' }; $ui.StopBox.Tag = $ui.StopBox.Text
-        $ui.AskFoldersBox.IsChecked = $script:AskFolders
-        Set-OptStatus '' $false
-    }
-    finally { $script:OptFilling = $false }
+    Update-OptFields
     $script:OptWindow.Show(); $null = $script:OptWindow.Activate()
     Update-OptNow
 }
