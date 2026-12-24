@@ -55,6 +55,24 @@ pwsh -File ./Get-AIModels.ps1 -Console    # text menu
 
 The desktop window needs Windows. macOS should behave like Linux, but nobody has tested it.
 
+## Phone remote
+
+Control the downloads from your phone. You need [Tailscale](https://tailscale.com/download), a private network between your own devices; its Personal plan is free.
+
+1. **On the PC,** install Tailscale and sign in.
+2. **On the phone,** install the Tailscale app, sign in with the **same account** and switch it on.
+3. In the downloader, press **Phone remote** (<kbd>W</kbd>), then **Switch on**. The first time, Tailscale may ask you to allow HTTPS: open the link it gives you and say yes.
+4. Point the camera of the phone at the code on the PC and open the link.
+5. **iPhone:** tap **Share**, then **Add to Home Screen**, and open it from there from now on.
+6. For notifications, open **Tools**, **Phone remote** on the phone and press **Switch on notifications**.
+
+Good to know:
+
+- The PC has to be awake, with the downloader open. **Options**, **Phone remote** has a box that keeps it awake.
+- After Windows restarts, somebody has to answer its permission question at the PC before the downloader opens again.
+- HTTPS puts the Tailscale name of your PC (such as `my-pc.tail1234.ts.net`) in a public list of certificates. The page itself stays private.
+- To lock a phone out, press **Remove** next to it on the PC. To lock everything, press **Switch off**.
+
 ## Start options
 
 | Option | What it does |

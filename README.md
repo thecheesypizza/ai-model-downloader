@@ -95,6 +95,18 @@ The list refreshes itself every 12 hours with what is new and popular. You can s
 
 <br clear="right">
 
+### 📱 A remote for your phone
+
+<p align="center"><img src="docs/images/phone.png" alt="The phone remote: the running download, the list with two ticked models, and a pasted link with a choice of files" width="760"></p>
+
+See and control everything from your phone, at home or away: pause, reorder, search the list, add downloads, change settings.
+
+- **Get a notification** when a download needs an answer, and answer it there by ticking what you want.
+- **Paste a link** from Hugging Face or GitHub, or to a file, and choose what to fetch.
+- **Private.** It runs over [Tailscale](https://tailscale.com), your own encrypted network. Nothing is put on the internet, and every phone is paired with a code from the PC.
+
+It is off until you switch it on: press **Phone remote** (<kbd>W</kbd>). [How to set it up](docs/INSTALL.md#phone-remote)
+
 ### An archive that lasts
 
 - **Checksums** for every file that has one, plus a verify tool for any file on your PC (SHA-256, MD5 and more).
@@ -116,6 +128,7 @@ Every model is marked **green** (runs well), **yellow** (slower) or **red** (too
 flowchart LR
     W["🖥️ Desktop window"] --> Q
     B["🌐 Web page<br>127.0.0.1 only"] --> Q
+    P["📱 Your phone"] -->|Tailscale| B
     T["⌨️ Text menu"] --> E
     Q["Queue<br>saved at every change"] --> E{"Engine"}
     E --> H["HuggingFace-<br>ModelDownloader"]
@@ -154,6 +167,8 @@ The same keys work in the window and on the web page. Press <kbd>?</kbd> in the 
 | <kbd>G</kbd> | Read my graphics card, processor, memory and drives |
 | <kbd>M</kbd> | Verify a file against an MD5 / SHA checksum |
 | <kbd>K</kbd> | Archive tools: planner, drives, health, rules, trials, alerts |
+| <kbd>N</kbd> | Add a download by its link |
+| <kbd>W</kbd> | Phone remote: control the downloads from your phone |
 | <kbd>E</kbd> | Open or close all categories |
 | <kbd>L</kbd> | Show or hide the status log |
 | <kbd>I</kbd> | Dark or light theme |
@@ -166,7 +181,7 @@ The same keys work in the window and on the web page. Press <kbd>?</kbd> in the 
 ## 🔒 Privacy and safety
 
 - **No telemetry, no account.** It talks to the sites you download from, and to a few services you switch on yourself, such as phone alerts.
-- **The web page answers only your own PC,** and only the tab that was opened with the right key.
+- **The web page answers only your own PC,** and only the tab that was opened with the right key. With the phone remote on, phones that you paired get in too, through your own Tailscale account. A paired phone can do everything the page can, so remove it on the PC if you lose it.
 - **Your Hugging Face token stays in memory.** It is never written to disk. A proxy password is not saved either.
 - **Everything that acts by itself starts switched off,** apart from the list refresh, slow-download handling, and carrying on with your own queue.
 - **It asks for administrator rights** when it starts on Windows. You can say no, or start it with `-NoAdmin`.

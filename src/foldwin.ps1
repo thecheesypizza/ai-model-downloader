@@ -45,7 +45,7 @@ function Show-Folders {
     $ui = @{}
     foreach ($n in 'LostText', 'DoneButton', 'DoneBox', 'DoneDrives', 'SameChoice', 'OtherChoice', 'TempButton', 'TempBox', 'TempDrives', 'FolderError', 'AskBox', 'UseButton', 'KeepButton') { $ui[$n] = $w.FindName($n) }
     $script:FoldUI = $ui
-    $script:FoldWindow = $w
+    $script:FoldWindow = $w; $script:FoldDue = $script:FoldersDue
     foreach ($n in 'SameChoice', 'OtherChoice', 'AskBox') { $ui[$n].SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Fg') }
     $ui.FolderError.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Bad')
     $c = Get-FolderChoices
@@ -73,6 +73,7 @@ function Show-Folders {
             catch { $script:FoldUI.FolderError.Text = $_.Exception.Message }
         })
     $null = $w.ShowDialog()
+    $script:FoldWindow = $null; $script:FoldDue = $false
     $script:FoldersDue = $false
     Update-Marks
 }

@@ -2,7 +2,9 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#263145">
+<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Downloader"><meta name="format-detection" content="telephone=no">
 <title>AI Model Downloader</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%234C8DFF'/%3E%3Cpath d='M16 6v14m-6-6 6 6 6-6M8 25h16' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <style>
@@ -104,7 +106,44 @@ kbd{font:600 12.5px "Segoe UI",system-ui,sans-serif;display:inline-block;padding
 #recent{max-height:200px;overflow:auto;font:12.5px/1.4 Consolas,monospace;white-space:pre-wrap;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px}
 #toast{position:fixed;z-index:60;left:50%;bottom:22px;transform:translateX(-50%);padding:9px 16px;border-radius:8px;background:var(--fg);color:var(--panel);max-width:90vw}
 .links a{display:block;padding:3px 0}
-@media (max-width:760px){html,body{height:auto}body{display:flex;flex-direction:column}main{order:1}aside{order:2;margin:0 12px 10px}footer{order:3}main{overflow:visible;padding:0 12px 12px}#dm{right:12px;bottom:12px}}
+/* ---------- phone ---------- */
+#nav,#pickbar,.small-only,#install{display:none}
+.wait-bar{display:flex;gap:10px;align-items:center;justify-content:space-between;grid-area:note;margin:0 12px 6px;padding:8px 12px;background:var(--panel);border:1px solid var(--accent);border-radius:8px}.wait-bar b{min-width:0;overflow-wrap:anywhere}
+.picks{margin:8px 0;max-height:min(46vh,420px);overflow:auto;border:1px solid var(--line);border-radius:8px;padding:2px 10px}.picks label{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);cursor:pointer}.picks label:last-child{border:0}.picks input{width:18px;height:18px;flex:none;margin:0;accent-color:var(--accent)}.picks span{flex:1;min-width:0;overflow-wrap:anywhere}.picks em{flex:none;font-style:normal;color:var(--muted);font-variant-numeric:tabular-nums;text-align:right}.picks em.gpu{color:var(--good)}
+.bad-text{color:var(--bad);font-weight:600;min-height:1.4em}.busy-text{animation:breathe .7s ease-in-out infinite alternate}
+#link .line{display:flex;gap:8px}#link .line input{flex:1;min-width:0;margin:0}#link-url{background:var(--button);border:1px solid var(--line);border-radius:6px;padding:6px 10px}
+.qr{width:236px;background:#fff;padding:14px;border-radius:10px;margin:10px 0}.qr svg{display:block;width:100%;height:auto;shape-rendering:crispEdges}.code{font:600 26px/1.3 ui-monospace,Consolas,monospace;letter-spacing:.06em;display:block}
+.phones>div{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line)}
+#pair input{font:600 26px/1.3 ui-monospace,Consolas,monospace;letter-spacing:.12em;text-align:center}
+html.small{--nav:calc(56px + env(safe-area-inset-bottom));-webkit-text-size-adjust:100%;overflow-x:hidden}
+html.small body{display:block;height:auto;min-height:100dvh;font-size:15px;padding:env(safe-area-inset-top) env(safe-area-inset-right) calc(var(--nav) + 14px) env(safe-area-inset-left);-webkit-tap-highlight-color:transparent;overscroll-behavior-y:none}
+html.small button,html.small select,html.small input:not([type=checkbox]):not([type=radio]){min-height:44px;font-size:16px;border-radius:10px;touch-action:manipulation}
+html.small input:not([type=checkbox]):not([type=radio]){padding:9px 12px}
+html.small #nav{display:grid;grid-template-columns:repeat(4,1fr);position:fixed;z-index:40;left:0;right:0;bottom:0;padding:4px 6px calc(4px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line)}
+html.small #nav button{display:grid;place-items:center;gap:2px;min-height:48px;padding:4px 0 3px;border:0;background:none;color:var(--muted);font-size:12px;font-weight:600;overflow:visible;box-shadow:none}
+html.small #nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+html.small #nav button[aria-current=page]{color:var(--heading)}html.small #nav i{position:absolute;top:1px;left:calc(50% + 7px);min-width:18px;padding:0 5px;border-radius:9px;background:var(--accent);color:var(--on);font:700 11px/18px system-ui,sans-serif;text-align:center}html.small #nav i.warn{background:var(--warn);color:#2b1a00}
+html.small header,html.small aside,html.small main,html.small footer{display:none}
+html.small[data-view=list] header{display:flex;position:sticky;top:0;z-index:20;padding:calc(8px + env(safe-area-inset-top)) 12px 8px;margin-top:calc(-1*env(safe-area-inset-top));background:var(--top);gap:8px}
+html.small header .grow,html.small header>button{display:none}html.small #q{order:-1;width:100%!important}
+html.small header .tabs{width:100%;overflow-x:auto;scrollbar-width:none}html.small header .tabs .pill{flex:1 0 auto;padding:5px 10px;font-size:15px;min-height:40px}
+html.small[data-view=list] main{display:block;overflow:visible;padding:2px 12px 80px}
+html.small .bar:first-child{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:0 -12px;padding:4px 12px 8px}html.small .bar:first-child>*,html.small .bar .pill{flex:none}html.small .bar .pill{min-height:38px;padding:4px 12px;font-size:14px;border-radius:19px}html.small .bar select{min-height:38px;font-size:16px}
+html.small .cards{grid-template-columns:minmax(0,1fr);gap:8px}html.small .card{padding:10px 4px 10px 12px;gap:12px;min-height:62px;border-radius:10px;transform:none!important}html.small .card>input{width:22px;height:22px}html.small .text a{white-space:normal;font-size:15.5px;line-height:1.3}html.small .text small{font-size:13px}html.small .group{contain-intrinsic-size:auto 52px}
+html.small .gh>button{min-height:44px;font-size:17px;flex:1}html.small .gh input,html.small .allbox input{width:22px;height:22px}html.small #expand{min-height:38px}
+.info{display:none}html.small .info{display:inline-grid;place-items:center;width:44px;min-height:44px;flex:none;padding:0;background:none;border:0;color:var(--muted);font:600 15px/1 Georgia,serif}.info::before{content:"i";display:grid;place-items:center;width:23px;height:23px;border:1.5px solid currentColor;border-radius:50%}
+html.small.picking[data-view=list] #pickbar{display:flex;gap:8px;align-items:center;position:fixed;z-index:35;left:10px;right:10px;bottom:calc(var(--nav) + 8px);padding:8px 8px 8px 14px;background:var(--panel);border:1px solid var(--accent);border-radius:14px;box-shadow:0 8px 28px #0007}#pickbar span{flex:1;min-width:0;font-size:14px;line-height:1.3}#pickbar span.bad{color:var(--bad);font-weight:600}
+html.small[data-view=tools] aside{display:block;margin:12px;padding:4px 14px 16px;overflow:visible;border-radius:12px}html.small aside h2{font-size:16px;margin-top:20px}html.small aside button{margin:4px 0}html.small aside p{font-size:14px}html.small #count,html.small #download,html.small #clear,html.small #room,html.small #pick-save,html.small #pick-load,html.small.phone #openfolder,html.small #remote-open,html.small aside>h2:first-of-type{display:none}
+html.small .small-only{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}html.small .small-only button{margin:0;text-align:center}
+html.small[data-view=tools] footer{display:block;padding:0 12px 10px}html.small #log{height:180px}
+html.small #dm{position:static;width:auto;max-height:none;margin:0;border:0;border-radius:0;box-shadow:none;background:none;opacity:1;transform:none}html.small #dm-close,html.small #dm-pop{display:none}html.small #dm .head{padding:12px;gap:8px;border:0}html.small #dm .head h2{flex:1 0 100%;font-size:22px}html.small #dm .head>button.live{flex:1}html.small #dm .total{font-size:14px}
+html.small #dm .tools{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:0 -12px;padding:0 12px;width:calc(100% + 24px)}html.small #dm .tools button{flex:none;min-height:38px;font-size:14px;border-radius:19px}html.small #rows{overflow:visible;padding:0 12px 12px}
+html.small .dl{padding:12px;margin:8px 0;border:1px solid var(--line);border-radius:12px;background:var(--panel)}html.small .dl .line{flex-wrap:wrap}html.small .dl .line b{flex:1 0 100%;white-space:normal;font-size:16px;line-height:1.3;overflow-wrap:anywhere}html.small .dl .state{flex:1;font-size:14px;min-width:0;overflow-wrap:anywhere}html.small .icon{width:44px;min-height:44px}html.small .nums{display:grid;grid-template-columns:1fr 1fr;gap:4px 12px}html.small .nums i{display:block;font-size:12.5px}html.small .fin{padding:6px 0}html.small .fin span{flex:1;min-width:0;overflow-wrap:anywhere}
+html.small dialog{width:calc(100vw - 16px)!important;max-width:none;height:fit-content!important;max-height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 20px)!important;margin:calc(env(safe-area-inset-top) + 10px) auto auto;padding:18px 16px;border-radius:16px}html.small dialog>.ends:last-child,html.small dialog form>.ends:last-child{position:sticky;bottom:-18px;margin:14px -16px -18px;padding:10px 16px 14px;background:var(--panel)}html.small .ends{flex-wrap:wrap}html.small .ends button{flex:1 1 auto}
+html.small #opt-nav,html.small #arc-nav{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:0 -16px 10px;padding:0 16px;flex:none}html.small #opt-nav .pill,html.small #arc-nav .pill{flex:none;min-height:40px;font-size:15px}html.small #opt-body{min-height:0;overflow-x:hidden}html.small #opt select,html.small #arc select{width:100%;max-width:100%;min-width:0}html.small #opt .pair select{width:auto}html.small #opt-body label,html.small .opt{min-width:0;max-width:none!important}html.small #opt-body label:not(.check):not(.tt label){display:grid;grid-template-columns:minmax(0,1fr)}html.small .opts{grid-template-columns:minmax(0,1fr)}html.small .tt .days button{width:40px}html.small #recent{max-height:26vh}html.small #menu button{min-height:46px}
+html.small #toast{bottom:calc(var(--nav) + 76px);width:max-content}html.small #tip,html.small #flow{display:none}html.small #note,html.small .wait-bar{margin:10px 12px 0}
+html.small[data-view=queue] #install.on{display:block;margin:10px 12px 0;padding:12px 14px;background:var(--panel);border:1px solid var(--accent);border-radius:12px}#install p{margin:4px 0 10px;color:var(--muted)}
+.sheet dl{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;margin:10px 0}.sheet dt{color:var(--muted)}.sheet dd{margin:0;text-align:right}.sheet .score{display:flex;align-items:center;gap:10px;margin:10px 0}.sheet .score svg{width:30px;height:30px;flex:none}.sheet .score strong{font-size:24px}.sheet p{color:var(--muted)}.sheet h2{overflow-wrap:anywhere}
 /* ---------- motion ---------- */
 :root{--spring:linear(0,.009,.035 2.1%,.141,.281 6.7%,.723 12.9%,.938 16.7%,1.017,1.077,1.121,1.149 24.3%,1.159,1.163,1.161,1.154 29.9%,1.129 32.8%,1.051 39.6%,1.017 43.1%,.991,.977 51%,.974 53.8%,.975 57.1%,.997 69.8%,1.003 76.9%,1.004 83.8%,1);--out:cubic-bezier(.16,1,.3,1)}
 #flow{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none}
@@ -217,17 +256,22 @@ html[data-motion=on] body.intro{
   <button id="theme" aria-label="Switch between dark and light">Light</button>
 </header>
 <div id="note" role="status" hidden></div>
+<div id="ask-bar" class="wait-bar" role="status" hidden><b>A download waits for your answer.</b><button class="main-action" id="ask-go">Answer</button></div>
+<div id="install" role="note"><b>Put this on your Home Screen</b><p>Tap Share, then Add to Home Screen, and open it from there. It then looks like an app, and it can send you notifications.</p><button id="install-ok">Got it</button></div>
 <aside aria-label="Actions">
+  <div class="small-only"><button class="live" id="m-opt">Options</button><button class="live" id="m-phone">Phone remote</button><button id="m-help">Help</button><button id="m-theme">Dark or light</button></div>
   <h2>Download</h2>
   <button class="main-action live" id="download">Download selected</button>
   <button class="live" id="pause">Pause all</button>
   <button class="live" id="resume">Resume unfinished</button>
+  <button class="live" id="link-open">Add by link</button>
   <p id="count">Nothing ticked.</p>
   <div id="room" class="room" role="status" hidden></div>
   <button id="clear">Clear ticks</button>
   <h2>Archive</h2>
   <button class="live" id="arc-open">Archive tools</button>
   <p id="arc-note"></p>
+  <button class="live" id="remote-open">Phone remote</button>
   <button id="pick-save">Save selection</button>
   <button id="pick-load">Load selection</button>
   <input type="file" id="pick-file" accept=".json,application/json" hidden>
@@ -294,9 +338,14 @@ html[data-motion=on] body.intro{
   <div id="rows"></div>
 </section>
 
+<div id="pickbar"><span id="pickbar-text" role="status"></span><button id="pickbar-clear">Clear</button><button class="main-action live" id="pickbar-go">Download</button></div>
+<nav id="nav" aria-label="Parts of the remote"><button data-view="queue"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m-4-4 4 4 4-4M5 19h14"/></svg><span>Downloads</span></button><button data-view="list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.500 17a6.500 6.500 0 1 0 0-13 6.500 6.500 0 0 0 0 13zM15.500 15.500 20 20"/></svg><span>Models</span></button><button id="nav-link"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add link</span></button><button data-view="tools"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9m5 0h2M4 17h2m5 0h9M15.500 9.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5zM8.500 19.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z"/></svg><span>Tools</span></button></nav>
 <div id="tip" role="tooltip" hidden></div>
+<dialog id="info" class="sheet"></dialog>
+<dialog id="pair" aria-labelledby="pair-title"><form method="dialog"><h2 id="pair-title">Pair this phone</h2><p>On the PC, open the downloader and press Phone remote. Scan the code there with the camera, or type its eight digits here.</p><input id="pair-code" type="text" inputmode="numeric" autocomplete="off" maxlength="9" placeholder="0000 0000" aria-label="Code from the PC"><p class="bad-text" id="pair-error" role="alert"></p><div class="ends"><button class="main-action" id="pair-go">Pair</button></div></form></dialog>
+<dialog id="link" aria-labelledby="link-title"><h2 id="link-title">Add by link</h2><p id="link-help">Paste the link of a model or dataset on Hugging Face, a project on GitHub, or a direct link to a file.</p><div class="line"><input type="url" id="link-url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://huggingface.co/..." aria-label="Link"><button id="link-paste">Paste</button></div><div id="link-out" role="status"></div><div class="ends"><button id="link-no">Cancel</button><button id="link-look" class="main-action">Look it up</button><button id="link-add" class="main-action" hidden>Download</button></div></dialog>
 <dialog id="help"></dialog>
-<dialog id="ask"><form method="dialog"><h2>Question</h2><div id="recent"></div><p id="ask-text"></p><input id="ask-in" type="text" autocomplete="off" aria-labelledby="ask-text"><div class="ends"><button value="no" id="ask-no">Cancel</button><button value="yes" class="main-action" id="ask-yes">OK</button></div></form></dialog>
+<dialog id="ask"><form method="dialog"><h2>Question</h2><div id="recent"></div><p id="ask-text"></p><p id="ask-link" hidden></p><div id="ask-picks" class="picks" hidden></div><input id="ask-in" type="text" autocomplete="off" autocapitalize="off" aria-labelledby="ask-text"><div class="ends"><button value="later" id="ask-later">Later</button><button value="no" id="ask-no">Cancel</button><button value="yes" class="main-action" id="ask-yes">OK</button></div></form></dialog>
 <dialog id="opt" aria-labelledby="opt-title"><h2 id="opt-title">Options</h2><div id="opt-nav" class="tabs" role="tablist" aria-label="Options"></div>
 <div id="opt-body">
 <section data-opt="schedule">
@@ -333,6 +382,10 @@ html[data-motion=on] body.intro{
 <section data-opt="folders">
   <p id="opt-root"></p><button class="live" id="opt-folders">Choose folders</button>
   <label class="opt check"><input type="checkbox" class="live" id="opt-ask"><span>Ask where downloads go every time I open the app</span></label>
+</section>
+<section data-opt="phone">
+  <div id="remote-body"></div>
+  <h3>Settings</h3><div class="opts" data-section="phone"></div>
 </section>
 <section data-opt="more">
   <h3>The list</h3><label>Refresh by itself<select class="live" id="refreshhours"><option value="12">Every 12 hours</option><option value="6">Every 6 hours</option><option value="24">Once a day</option><option value="0">Never</option></select></label>
@@ -375,9 +428,14 @@ const el=(tag,props={},...kids)=>{const n=Object.assign(document.createElement(t
 const store={get(k,d){try{return JSON.parse(localStorage.getItem('aimd-'+k))??d}catch{return d}},set(k,v){try{localStorage.setItem('aimd-'+k,JSON.stringify(v))}catch{}}};
 const DATA=JSON.parse($('#data').textContent);
 const solo=new URLSearchParams(location.search).has('manager');
-let key=new URLSearchParams(location.hash.slice(1)).get('key')||'';
-try{if(key){sessionStorage.setItem('aimd-key',key);history.replaceState(null,'',location.pathname+location.search)}else key=sessionStorage.getItem('aimd-key')||''}catch{}
-const live=location.protocol.startsWith('http')&&!!key;
+/* Reached through the phone remote? Then the key belongs to this phone and stays in its memory. */
+const phone=location.protocol.startsWith('http')&&!['127.0.0.1','localhost'].includes(location.hostname),mq=matchMedia('(max-width:760px),(max-height:500px) and (pointer:coarse)');
+const isSmall=()=>mq.matches&&!solo,standalone=navigator.standalone===true||matchMedia('(display-mode:standalone)').matches,apple=/iPhone|iPad|iPod/.test(navigator.userAgent)||navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1;
+let key=new URLSearchParams(location.hash.slice(1)).get('key')||'',pairCode=phone?new URLSearchParams(location.hash.slice(1)).get('pair')||'':'';
+if(phone){if(!/^[0-9a-f]{64}$/.test(key))key=store.get('phone-key','')||'';else store.set('phone-key',key)}
+else try{if(key){sessionStorage.setItem('aimd-key',key);history.replaceState(null,'',location.pathname+location.search)}else key=sessionStorage.getItem('aimd-key')||''}catch{}
+const live=location.protocol.startsWith('http')&&(!!key||phone);
+document.documentElement.classList.toggle('small',isSmall());document.documentElement.classList.toggle('phone',phone);
 let models=DATA.models,sites=DATA.sites,state=null,version=0,tab=store.get('tab','model'),chip='',picked=new Set(),open=new Set(store.get('open',[])),lastCard=null;
 const ICON={folder:'M1 3h5l2 2h7v9H1z',play:'M4 2v12l10-6z',pause:'M3 2h4v12H3zM9 2h4v12H9z',up:'M8 2 2 8h4v6h4V8h4z',x:'M3 1 1 3l5 5-5 5 2 2 5-5 5 5 2-2-5-5 5-5-2-2-5 5z'};
 const svg=d=>{const s=document.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('viewBox','0 0 16 16');s.setAttribute('aria-hidden','true');const p=document.createElementNS(s.namespaceURI,'path');p.setAttribute('d',d);s.append(p);return s};
@@ -393,9 +451,9 @@ const day=d=>{const [y,m,t]=d.split('-').map(Number);return new Date(y,m-1,t).to
 /* ---------- talking to the program ---------- */
 async function api(path,body){
   const r=await fetch(path,{method:body?'POST':'GET',headers:{'x-key':key},body:body?JSON.stringify(body):undefined,cache:'no-store'});
-  const j=await r.json();if(!r.ok)throw Object.assign(new Error(j.error||'Something went wrong.'),{answered:true});return j}
+  const j=await r.json();if(!r.ok){if(j.pair&&phone)showPair(j.error);throw Object.assign(new Error(j.error||'Something went wrong.'),{answered:true})}return j}
 async function act(op,more={}){if(!live)return say('Open this page with Start Web Page to use the buttons.');
-  try{const r=await api('/api/do',{op,...more});if(r.message)say(r.message);poke();return true}catch(e){say(e.answered?e.message:'The downloader is not running. Start it again with Start Web Page.')}}
+  try{const r=await api('/api/do',{op,...more});if(r.message)say(r.message);poke();return true}catch(e){say(e.answered?e.message:phone?'The PC did not answer. Nothing was changed.':'The downloader is not running. Start it again with Start Web Page.')}}
 let toastTimer;function say(t){const n=$('#toast');n.textContent=t;n.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>n.hidden=true,5000)}
 function note(t){const n=$('#note');n.hidden=!t;if(n.textContent!==t)n.textContent=t||''}
 
@@ -485,10 +543,10 @@ const M=(()=>{
   addEventListener('pointermove',e=>{px=e.clientX;py=e.clientY;if(!on()||e.pointerType==='touch')return;const c=e.target.closest?.('#list .card');if(c!==tilted)flat();if(!c)return;tilted=c;const r=c.getBoundingClientRect(),x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;c.style.setProperty('--mx',x*100+'%');c.style.setProperty('--my',y*100+'%');c.style.setProperty('--ry',(x-.5)*11+'deg');c.style.setProperty('--rx',(.5-y)*13+'deg')},{passive:true});
   document.addEventListener('pointerleave',()=>{px=py=-999;flat()});
   addEventListener('resize',()=>{fit();glide(true)});
-  button.onclick=()=>set(!on(),true);calm.addEventListener('change',()=>{if(store.get('motion',null)===null)set(!calm.matches)});
+  button.onclick=()=>set(!on(),true);calm.addEventListener('change',()=>{if(store.get('motion',null)===null)set(!calm.matches&&!isSmall())});
   $$('aside>*').forEach((n,i)=>n.style.setProperty('--n',i));
   fit();document.body.classList.add('intro');setTimeout(()=>document.body.classList.remove('intro'),2200);
-  return {on,set,start:()=>set(store.get('motion',null)??!calm.matches),before,after,turn:d=>way=d,rowsBefore,rowsAfter,tick,fly,hit,burst,countUp,reveal,mid}
+  return {on,set,start:()=>set(store.get('motion',null)??(!calm.matches&&!isSmall())),before,after,turn:d=>way=d,rowsBefore,rowsAfter,tick,fly,hit,burst,countUp,reveal,mid}
 })();
 
 /* ---------- the list ---------- */
@@ -525,8 +583,9 @@ function card(m){
   const a=el('a',{href:m.url,target:'_blank',rel:'noopener noreferrer',textContent:m.name});a.dataset.no=m.no;
   const c=el('div',{className:'card '+(m.rate||'')},box,el('span',{className:'plate'+(m.set==='Core'?' core':''),textContent:m.rank&&tab==='trend'?m.rank:m.name[0].toUpperCase()}),
     el('span',{className:'text'},a,el('small',{textContent:detail(m)}),el('small',{className:'badge',hidden:true})));
+  const more=el('button',{className:'info',onclick:e=>{e.stopPropagation();openInfo(m)}});more.setAttribute('aria-label','About '+m.name);c.append(more);
   if(tab==='trend'&&m.dl30>0){const h=el('span',{className:'heat'});h.style.setProperty('--heat',Math.min(1,Math.log10(m.dl30)/8).toFixed(3));c.append(h)}
-  c.dataset.no=m.no;c.onclick=e=>{if(e.target!==box&&!e.target.closest('a')){box.checked=!box.checked;box.onchange()}};
+  c.dataset.no=m.no;c.onclick=e=>{if(isSmall()&&e.target.closest('a'))e.preventDefault();if(e.target!==box&&(isSmall()||!e.target.closest('a'))){box.checked=!box.checked;box.onchange()}};
   return c}
 const SORT={score:m=>-(m.score??-1),dlall:m=>-m.dlall,dl30:m=>-m.dl30,out:m=>m.out?-Date.parse(m.out):1,gb:m=>m.gb==='-'?1e9:+m.gb,gbd:m=>m.gb==='-'?1:-m.gb,name:m=>m.name.toLowerCase()};
 let limitRows=300;
@@ -565,15 +624,24 @@ function roomRow(d,all){const need=d.queue+(all?d.ticked:0),short=all?d.short:d.
   const q=el('i',{className:'q'}),t=el('i',{className:'t'});q.style.width=w(d.queue);t.style.width=w(all?d.ticked:0);
   return el('div',{className:'d'+(short?' bad':'')},el('b',{textContent:!known?`Free space on ${d.drive} not known`:short?`Not enough room on ${d.drive} (${size(short)} short)`:`Fits on ${d.drive}`}),known?el('div',{className:'gauge'},q,t):null,
     el('span',{textContent:`Needs ${size(need)}${known?`, free ${size(d.free)}`:''}.${all&&d.queue&&d.ticked?` Queue ${size(d.queue)}, ticked ${size(d.ticked)}.`:''}${d.unknown?` Plus ${d.unknown} of unknown size.`:''}`}))}
-function roomDraw(){for(const [id,all] of [['#room',true],['#dm-room',false]]){const n=$(id),R=(room?.drives||[]).filter(d=>all?(picked.size||d.short):d.queue||d.unknown).sort((a,b)=>b.short-a.short);n.replaceChildren(...R.map(d=>roomRow(d,all)));n.hidden=!R.length}}
-function counted(){allBoxes.forEach(f=>f());let gb=0;for(const n of picked){const m=byNo.get(n);if(m&&m.gb!=='-')gb+=+m.gb}
+function roomDraw(){for(const [id,all] of [['#room',true],['#dm-room',false]]){const n=$(id),R=(room?.drives||[]).filter(d=>all?(picked.size||d.short):d.queue||d.unknown).sort((a,b)=>b.short-a.short);n.replaceChildren(...R.map(d=>roomRow(d,all)));n.hidden=!R.length}pickText()}
+function pickText(){let gb=0;for(const n of picked){const m=byNo.get(n);if(m&&m.gb!=='-')gb+=+m.gb}const d=(room?.drives||[]).find(d=>d.short>0),n=$('#pickbar-text');n.textContent=`${picked.size} ticked, about ${gb.toFixed(1)} GB${d?`. ${size(d.short)} too much for ${d.drive}`:''}`;n.className=d?'bad':'';document.documentElement.classList.toggle('picking',picked.size>0)}
+function counted(){pickText();allBoxes.forEach(f=>f());let gb=0;for(const n of picked){const m=byNo.get(n);if(m&&m.gb!=='-')gb+=+m.gb}
   $('#count').textContent=picked.size?`${picked.size} ticked, about ${gb.toFixed(1)} GB.`:'Nothing ticked.';if(counted.key!==(counted.key=[...picked].join())){clearTimeout(roomT);roomT=setTimeout(roomLook,180)}$('#download').classList.toggle('ready',live&&picked.size>0);if(picked.size!==counted.was){if(counted.was!=null)M.hit($('#count'),1.12);counted.was=picked.size}}
 
 /* ---------- hover box ---------- */
 const tip=$('#tip');let tipTimer;
 function showTip(a){
-  const m=byNo.get(+a.dataset.no);if(!m)return;const app=/^https:\/\/github\.com/.test(m.url),row=(k,v)=>v?[el('dt',{textContent:k}),el('dd',{textContent:v})]:[];
-  tip.replaceChildren(el('b',{textContent:m.name}));
+  const m=byNo.get(+a.dataset.no);if(!m||isSmall())return;about(m,tip);
+  tip.hidden=false;const r=a.getBoundingClientRect(),t={width:tip.offsetWidth,height:tip.offsetHeight};
+  tip.style.left=Math.max(8,Math.min(r.left,innerWidth-t.width-8))+'px';tip.style.top=(r.bottom+t.height+10<innerHeight?r.bottom+8:Math.max(8,r.top-t.height-8))+'px'}
+const infoBox=$('#info');
+function openInfo(m){about(m,infoBox,'h2');const o=ownOf(m);if(o)infoBox.append(el('p',{textContent:o[1]+'.'}));
+  infoBox.append(el('div',{className:'ends'},el('a',{href:m.url,target:'_blank',rel:'noopener noreferrer',textContent:'Open its page',style:'margin:auto auto auto 0'}),el('button',{textContent:'Close',onclick:()=>infoBox.close()}),
+    el('button',{className:'main-action',textContent:picked.has(m.no)?'Untick':'Tick',onclick:()=>{picked.has(m.no)?picked.delete(m.no):picked.add(m.no);const b=$(`#list .card[data-no="${m.no}"] input`);if(b)b.checked=picked.has(m.no);counted();infoBox.close()}})));if(!infoBox.open)infoBox.showModal()}
+function about(m,tip,big='b'){
+  const app=/^https:\/\/github\.com/.test(m.url),row=(k,v)=>v?[el('dt',{textContent:k}),el('dd',{textContent:v})]:[];
+  tip.replaceChildren(el(big,{textContent:m.name}));
   if(m.score!=null)tip.append(el('div',{className:'score '+m.thumb},thumb(m.thumb),el('strong',{textContent:m.score+'%'}),el('span',{textContent:{up:'Community score: well liked',middle:'Community score: mixed or modest',down:'Community score: few likes'}[m.thumb]})));
   tip.append(el('dl',{},...row('Total downloads',m.dlall>=0?m.dlall.toLocaleString():m.kind==='knowledge'?'':'Not counted'),...row('Last 30 days',m.dl30>=0?m.dl30.toLocaleString():''),...row(app?'Stars':'Likes',m.likes>=0?m.likes.toLocaleString():''),
     ...row(m.kind==='software'?'Latest release':'Released',m.out?(m.out==='2022-03-02'?'Before Mar 2022':day(m.out)):m.kind==='knowledge'?'':'Not known'),...row('Size',m.gb!=='-'?m.gb+' GB':''),...row('Made by',m.by),...row('Licence',m.lic)));
@@ -581,9 +649,7 @@ function showTip(a){
   if(m.flag)tip.append(el('p',{textContent:`${m.flag.text}, seen ${day(m.flag.since)}. ${m.flag.note}`}));
   if(m.why)tip.append(el('p',{textContent:m.why}));
   if(m.score!=null)tip.append(el('p',{textContent:m.fresh?'New this month, so there has been little time to collect likes.':`Worked out from ${app?'stars':'likes'} and downloads. There are no written reviews to count.`}));
-  if(m.score!=null)M.countUp(tip.querySelector('strong'),m.score,'%');
-  tip.hidden=false;const r=a.getBoundingClientRect(),t={width:tip.offsetWidth,height:tip.offsetHeight};
-  tip.style.left=Math.max(8,Math.min(r.left,innerWidth-t.width-8))+'px';tip.style.top=(r.bottom+t.height+10<innerHeight?r.bottom+8:Math.max(8,r.top-t.height-8))+'px'}
+  if(m.score!=null)M.countUp(tip.querySelector('strong'),m.score,'%')}
 const hideTip=()=>{clearTimeout(tipTimer);tip.hidden=true};
 $('#list').addEventListener('mouseover',e=>{const a=e.target.closest('a[data-no]');if(a){clearTimeout(tipTimer);tipTimer=setTimeout(()=>showTip(a),180)}});
 $('#list').addEventListener('mouseout',e=>{if(e.target.closest('a[data-no]'))hideTip()});
@@ -613,6 +679,7 @@ function drawDm(){
   $('#dm-total').textContent=Q.length?`${act1.length} running, ${fins.length?fins.length+' finishing, ':''}${rest.length} in the queue. ${size(done)} of ${size(total)}, ${size(Math.max(0,total-done))} to go${rate>0?`, ${size(rate)}/s, ${left((total-done)/rate)||'…'} left`:''}.${state.net?.length?' '+state.net.join(' '):''}${state.peek?.text?' '+state.peek.text:''}`:'';
   const pk=state?.peek||{};$('#dm-est').textContent=pk.all?`Stop the test (${pk.done} of ${pk.all})`:'Estimate speeds';$('#dm-size').textContent=`Sort by size: ${pk.sizeDown?'largest':'smallest'} first`;$('#dm-files').textContent=partsAll?'Hide all files':'Show all files';for(const id of ['est','size','files'])$('#dm-'+id).disabled=!live||!Q.length;$('#dm-fast').disabled=!live||!pk.known;if(partsOpen.size&&Date.now()-partsAt>2000)partsLook();
   const bar=$('#dm-bar');bar.hidden=!Q.length;bar.value=total?100*done/total:0;
+  const need=!!state?.ask||!!(state?.foldersDue&&Q.length&&!dirs.open),nb=$('#nav [data-view=queue]'),dot=nb.querySelector('i');if(Q.length||need){const t=need?'!':String(Q.length);if(!dot)nb.append(el('i',{textContent:t,className:need?'warn':''}));else{if(dot.textContent!==t)dot.textContent=t;dot.className=need?'warn':''}}else dot?.remove();
   const badge=Q.length?`Download manager (${Q.length})`:'Download manager';if($('#open-dm').textContent!==badge)$('#open-dm').textContent=badge;
   if(solo)document.title=act1.length?`${pct(act1[0]).toFixed(0)}% ${act1[0].Name}`:'Download manager';
   if($('#dm').hidden)return;
@@ -640,7 +707,7 @@ function drawDm(){
   // Only touch the page where something really changed, so the keyboard focus stays on the button you are using.
   want.forEach((n,i)=>{const old=rows.children[i];if(old===n)return;const kept=x=>x.classList.contains('dl')||x.classList.contains('fin');if(old&&!kept(old)&&!kept(n)&&old.isEqualNode(n))return;old?rows.insertBefore(n,old):rows.append(n);if(old&&!kept(old))old.remove()});
   while(rows.children.length>want.length)rows.lastChild.remove();M.rowsAfter(oldRows)}
-const showDm=on=>{$('#dm').hidden=!on;if(on)drawDm()};
+const showDm=on=>{if(isSmall())return setView(on?'queue':'list');$('#dm').hidden=!on;if(on)drawDm()};
 let popped=null;
 $('#dm-pop').onclick=()=>{popped=window.open(location.pathname+'?manager#key='+key,'aimd-manager','popup,width=640,height=720');if(popped)showDm(false);else say('Your browser blocked the window. Allow pop-ups for this page.')};
 /* The manager in a window of its own holds a lock for as long as it is open, so the page always knows, also after a reload. */
@@ -648,24 +715,31 @@ const DMLOCK='aimd-manager-window',dmChannel=window.BroadcastChannel?new Broadca
 if(solo){navigator.locks?.request(DMLOCK,{mode:'shared'},()=>new Promise(()=>{}));dmChannel?.postMessage('open');if(dmChannel)dmChannel.onmessage=e=>{if(e.data==='show')window.focus()}}
 else if(dmChannel)dmChannel.onmessage=e=>{if(e.data==='open')showDm(false)};
 const ownWindow=async()=>{if(popped&&!popped.closed)return true;try{return(await navigator.locks.query()).held.some(l=>l.name===DMLOCK)}catch{return false}};
-async function afterAdd(){const how=state?.dmAfter||'auto',own=await ownWindow();if(how==='never'||own&&how==='auto')return say(own?'Added. The download manager is open in its own window.':'Added to the download manager.');showDm(true)}
+async function afterAdd(){if(isSmall()){say('Added to the queue.');return setView('queue')}const how=state?.dmAfter||'auto',own=await ownWindow();if(how==='never'||own&&how==='auto')return say(own?'Added. The download manager is open in its own window.':'Added to the download manager.');showDm(true)}
 async function toggleDm(){if(!$('#dm').hidden)return showDm(false);if(await ownWindow()){if(popped&&!popped.closed)popped.focus();else dmChannel?.postMessage('show');return say('The download manager is open in its own window.')}showDm(true)}
 $('#dm-est').onclick=estimate;$('#dm-size').onclick=sortSize;$('#dm-fast').onclick=()=>act('sort',{value:'fast'});$('#dm-files').onclick=partsEvery;$('#open-dm').onclick=toggleDm;$('#dm-close').onclick=()=>solo?window.close():showDm(false);
 const pauseRest=()=>state?.rest&&act(state.rest);$('#dm-rest').onclick=pauseRest;const pauseAll=()=>act(state?.going?'pauseall':'playall');$('#dm-all').onclick=$('#pause').onclick=pauseAll;
 
 /* ---------- questions ---------- */
 const ask=$('#ask');let asking='',answered='';
-function question({title='Question',text,value='',secure=false,yesno=false,recent=''}){return new Promise(done=>{
-  ask.querySelector('h2').textContent=title;$('#ask-text').textContent=text;const i=$('#ask-in');i.type=secure?'password':'text';i.value=value;i.hidden=yesno;const r=$('#recent');r.hidden=!recent;r.textContent=recent;
+/* A list to tick instead of numbers to type. The answer is the same: 1,3,S */
+function numbersIn(t){const s=new Set;for(const p of String(t).split(/[,\s]+/)){const m=/^(\d+)-(\d+)$/.exec(p);if(m)for(let i=+m[1];i<=+m[2]&&s.size<5000;i++)s.add(String(i));else if(p)s.add(p.toUpperCase())}return s}
+function pickList(box,rows){box.replaceChildren(...rows.map(r=>{const i=el('input',{type:'checkbox',checked:r.on,value:r.v});i.alone=!!r.alone;i.onchange=()=>{if(i.checked)for(const x of box.querySelectorAll('input'))if(x!==i&&(i.alone||x.alone))x.checked=false;box.onpick?.()};return el('label',{},i,el('span',{textContent:r.t}),el('em',{className:r.fit||'',textContent:[r.s>0?size(r.s):'',r.fit==='gpu'?'fits your card':''].filter(Boolean).join(', ')}))}))}
+const pickedIn=box=>[...box.querySelectorAll('input:checked')].map(i=>i.value);
+function question({title='Question',text,value='',secure=false,yesno=false,recent='',choices=[],link='',later=false}){return new Promise(done=>{const box=$('#ask-picks'),many=choices.length>0;box.hidden=!many;if(many){const on=numbersIn(value);pickList(box,choices.map(c=>({v:c.v,t:c.t,s:c.s,on:on.has(c.v)})))}
+  const lk=$('#ask-link');lk.hidden=!/^https:\/\//.test(link);if(!lk.hidden)lk.replaceChildren(el('a',{href:link,target:'_blank',rel:'noopener noreferrer',textContent:'Open that page'}));$('#ask-later').hidden=!later;
+  ask.querySelector('h2').textContent=title;$('#ask-text').textContent=text;const i=$('#ask-in');i.type=secure?'password':'text';i.value=value;i.hidden=yesno||many;const r=$('#recent');r.hidden=!recent;r.textContent=recent;
   $('#ask-yes').textContent=yesno?'Yes':'OK';$('#ask-no').textContent=yesno?'No':'Cancel';ask.returnValue='';
-  ask.onclose=()=>done(ask.returnValue==='yes'?(yesno?'y':i.value):null);ask.showModal();r.scrollTop=r.scrollHeight;(yesno?$('#ask-yes'):i).focus()})}
+  ask.onclose=()=>done(ask.returnValue==='yes'?(yesno?'y':many?pickedIn(box).join(','):i.value):null);ask.showModal();r.scrollTop=r.scrollHeight;(yesno||many?$('#ask-yes'):i).focus()})}
 // Enter means OK, also when the Cancel button comes first in the form
 ask.querySelector('form').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='ask-in'){e.preventDefault();ask.close('yes')}});
 async function programAsk(a){
-  if(asking===a.id||answered===a.id||ask.open)return;asking=answered=a.id;const yesno=/\[(y\/N|Y\/n)\]/.test(a.prompt);
-  const text=a.prompt.replace(/\s*\[(y\/N|Y\/n)\]/,'').replace(/\s*\((suggested|1-)[^)]*\)/,'');
-  const r=await question({text:a.default?`${text}\nThe suggestion for this PC is filled in.`:text,value:a.default||'',secure:a.secure,yesno,recent:logLines.slice(-60).join('\n')});
-  asking='';await act('answer',{id:a.id,text:r===null?(yesno?'n':''):r})}
+  $('#ask-bar').hidden=postponed!==a.id;if(asking===a.id||answered===a.id||postponed===a.id||ask.open)return;asking=answered=a.id;const big=/^Type YES /.test(a.prompt),yesno=big||/\[(y\/N|Y\/n)\]/.test(a.prompt),picks=a.choices||[];
+  const text=big?'Download it anyway?':a.prompt.replace(/\s*\[(y\/N|Y\/n)\]/,'').replace(/\s*\((suggested|1-)[^)]*\)/,'').replace(picks.length?/\s*e\.g\. \S+/:/$^/,'');
+  const r=await question({text:a.default?`${text}\nThe suggestion for this PC is ${picks.length?'ticked':'filled in'}.`:text,value:a.default||'',secure:a.secure,yesno,recent:picks.length?'':logLines.slice(phone?-12:-60).join('\n'),choices:picks,link:a.link||'',later:true});
+  asking='';if(ask.returnValue==='later'){postponed=a.id;answered='';$('#ask-bar').hidden=false;return}if(ask.returnValue==='gone')return;await act('answer',{id:a.id,text:r===null?(yesno&&!big?'n':''):big?'YES':r})}
+let postponed='';$('#ask-go').onclick=()=>{postponed='';$('#ask-bar').hidden=true;if(state?.ask)programAsk(state.ask)};
+function askGone(s){if(!s.ask||s.ask.id!==postponed)$('#ask-bar').hidden=true;if(asking&&ask.open&&s.ask?.id!==asking){say('That question is answered already.');ask.close('gone')}}
 
 /* ---------- live meters ---------- */
 const past={},LEVEL=p=>p>=90?'--bad':p>=75?'--warn':'--good';let shape='';
@@ -752,7 +826,7 @@ const closeMenu=()=>{if(!menu.hidden){menu.hidden=true;menu.back?.focus?.({preve
 function rowMenu(name,e){e.preventDefault();e.stopPropagation();const v=(state?.queue||[]).find(x=>x.Name===name&&x.State!=='packing'),on=v&&['active','finishing','waiting','next'].includes(v.State),send=p=>act('dest',{name,value:p});
   const b=(t,f)=>{const n=el('button',{textContent:t,onclick(){closeMenu();f()}});n.setAttribute('role','menuitem');return n};
   const same=p=>v?.Dest&&v.Dest.toLowerCase()===p.toLowerCase();
-  menu.replaceChildren(b(v?'Change destination…':'Move to another folder…',async()=>{const p=await pickFolder(`Destination of ${name}`,v?.Dest||state.root);if(p)send(p)}),...(state?.roots||[]).map(p=>b(`${same(p)?'✓ ':''}${v?'Send to':'Move to'} ${p}`,()=>send(p))),...(v?.Dest?[b('Use the normal folder',()=>send(''))]:[]),el('hr'),b('Open its folder',()=>act('opendest',{name})),
+  menu.replaceChildren(b(v?'Change destination…':'Move to another folder…',async()=>{const p=await pickFolder(`Destination of ${name}`,v?.Dest||state.root);if(p)send(p)}),...(state?.roots||[]).map(p=>b(`${same(p)?'✓ ':''}${v?'Send to':'Move to'} ${p}`,()=>send(p))),...(v?.Dest?[b('Use the normal folder',()=>send(''))]:[]),...(phone?[]:[el('hr'),b('Open its folder',()=>act('opendest',{name}))]),
     ...(v?[b(on?'Pause':'Continue',()=>act(on?'pause':'play',{name})),b('Move to the front',()=>act('top',{name})),b('Remove from here',()=>act('remove',{name}))]:[]));
   menu.back=e.currentTarget?.closest?.('.dl,.fin')?.querySelector('button');menu.hidden=false;const r=(e.currentTarget||e.target).getBoundingClientRect(),x=e.type==='contextmenu'&&(e.clientX||e.clientY)?e.clientX:r.left,y=e.type==='contextmenu'&&(e.clientX||e.clientY)?e.clientY:r.bottom+4;
   menu.style.left=Math.max(6,Math.min(x,innerWidth-menu.offsetWidth-6))+'px';menu.style.top=Math.max(6,Math.min(y,innerHeight-menu.offsetHeight-6))+'px';menu.querySelector('button').focus()}
@@ -761,14 +835,14 @@ menu.onkeydown=e=>{const L=[...menu.querySelectorAll('button')],i=L.indexOf(docu
 
 /* ---------- archive tools ---------- */
 /* ---------- options ---------- */
-const opt=$('#opt'),OPTS=[['schedule','Schedule'],['speed','Speed'],['downloads','Downloads'],['folders','Folders'],['more','List, privacy, look']];let O=null,optAt=store.get('opt','schedule'),TT=null,ttTimer;
+const opt=$('#opt'),OPTS=[['schedule','Schedule'],['speed','Speed'],['downloads','Downloads'],['folders','Folders'],['phone','Phone remote'],['more','List, privacy, look']];let O=null,optAt=store.get('opt','schedule'),TT=null,ttTimer;
 const DAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'],WEEK=[1,2,3,4,5,6,0];
 const optSay=(t,bad)=>{const n=$('#opt-status');n.textContent=t||'';n.className=bad?'bad':''};
 async function optDo(op,more,done){try{const r=await api('/api/do',{op,...more});optSay(r.message||done||'Saved.');return true}catch(e){optSay(e.message,true);return false}}
-function optTab(id){optAt=OPTS.some(t=>t[0]===id)?id:'schedule';store.set('opt',optAt);$('#opt-nav').replaceChildren(...OPTS.map(([v,t])=>{const b=el('button',{className:'pill',id:'opt-'+v+'-tab',textContent:t,onclick:()=>{optTab(v);optSay('');$('#opt-'+v+'-tab').focus()}});b.setAttribute('role','tab');b.setAttribute('aria-selected',v===optAt);return b}));$$('#opt-body section').forEach(n=>n.hidden=n.dataset.opt!==optAt);$('#opt-body').scrollTop=0}
+function optTab(id){optAt=OPTS.some(t=>t[0]===id)?id:'schedule';store.set('opt',optAt);$('#opt-nav').replaceChildren(...OPTS.map(([v,t])=>{const b=el('button',{className:'pill',id:'opt-'+v+'-tab',textContent:t,onclick:()=>{optTab(v);optSay('');$('#opt-'+v+'-tab').focus()}});b.setAttribute('role','tab');b.setAttribute('aria-selected',v===optAt);return b}));$$('#opt-body section').forEach(n=>n.hidden=n.dataset.opt!==optAt);$('#opt-body').scrollTop=0;$('#opt-'+optAt+'-tab').scrollIntoView({inline:'center',block:'nearest'});if(optAt==='phone'){remoteKey='';remoteLook()}}
 async function openOpt(tab){if(!live)return say('Open Start Web Page to use this.');try{O=await api('/api/options')}catch(e){return say(e.message)}
   TT=O.timetable;TT.rows=TT.rows||[];$('#once-start').value=O.startAt;$('#once-stop').value=O.endAt;$('#limit').value=state.limit;$('#opt-ask').checked=O.ask;optSay('');
-  for(const s of O.sections)$(`[data-section=${s.id}]`).replaceChildren(...s.items.map(optField));ttDraw();optTab(typeof tab==='string'?tab:optAt);if(!opt.open)opt.showModal();optWatch(state)}
+  for(const s of O.sections)$(`[data-section=${s.id}]`).replaceChildren(...s.items.map(optField));ttDraw();optTab(typeof tab==='string'?tab:optAt);if(!opt.open)opt.showModal();$('#opt-'+optAt+'-tab').focus();$('#opt-'+optAt+'-tab').scrollIntoView({inline:'center',block:'nearest'});optWatch(state)}
 function optField(o){const save=v=>optDo('option',{name:o.k,value:v});
   if(o.t==='bool'){const b=el('input',{type:'checkbox',checked:o.value===true,onchange:()=>save(b.checked)});return el('label',{className:'opt check'},b,el('span',{textContent:o.label}))}
   const n=o.t==='choice'?el('select',{},...o.of.map(([v,t])=>el('option',{value:v,textContent:t,selected:v===String(o.value)}))):el('input',{type:'number',value:o.value,min:0,step:'any'});n.onchange=()=>save(n.value);return el('label',{className:'opt'},el('span',{textContent:o.label}),n)}
@@ -793,7 +867,7 @@ function optWatch(s){if(!opt.open||!s)return;const t=$('#tt-now');t.textContent=
 const arc=$('#arc');let A=null,arcAt=store.get('arc','setups'),arcBusy='';
 const arcSay=(t,bad)=>{const n=$('#arc-status');n.textContent=t||'';n.className=bad?'bad':''};
 async function arcLoad(){try{A=await api('/api/archive');arcDraw()}catch(e){arcSay(e.message,true)}}
-async function openArc(){if(!live)return say('Open Start Web Page to use this.');if(!arc.open)arc.showModal();arcSay('');await arcLoad()}
+async function openArc(at){if(typeof at==='string')arcAt=at;if(!live)return say('Open Start Web Page to use this.');if(!arc.open)arc.showModal();arcSay('');await arcLoad()}
 async function arcDo(what,value,nos){arcSay('Working…');let r;try{r=await api('/api/do',{op:'archive',act:what,value:value??'',nos:nos||[]})}catch(e){arcSay(e.message,true);await arcLoad();return false}
   arcSay(r.message);poke();await arcLoad();return true}
 function arcWatch(s){const now=s.job?.mode||'';if(arc.open&&arcBusy&&!now)arcLoad();if(arc.open&&now)arcSay(s.job.status||'Working…');else if(arcBusy)arcSay('Finished. Details are in the status log.');arcBusy=now}
@@ -808,7 +882,7 @@ async function arcPress(a){const nos=a.ticked?ticked():[];let v='';
   if(a.op==='plantick'){if(!A.plan.length)return arcSay('Make a plan first.',true);for(const n of A.plan)picked.add(n);draw();counted();return arcSay(`${A.plan.length} items are ticked. Close this to look through them.`)}
   await arcDo(a.op,v,nos)}
 function arcDraw(){const top=$('#arc-body').scrollTop,was=document.activeElement?.id,tabs=[['setups','Ready-made setups'],...A.sections.map(s=>[s.id,s.title])];if(!tabs.some(t=>t[0]===arcAt))arcAt='setups';
-  $('#arc-nav').replaceChildren(...tabs.map(([id,t])=>{const b=el('button',{className:'pill',textContent:t,id:'arc-'+id,onclick(){arcAt=id;store.set('arc',id);arcSay('');arcDraw();$('#arc-body').scrollTop=0}});b.setAttribute('role','tab');b.setAttribute('aria-selected',id===arcAt);return b}));
+  $('#arc-nav').replaceChildren(...tabs.map(([id,t])=>{const b=el('button',{className:'pill',textContent:t,id:'arc-'+id,onclick(){arcAt=id;store.set('arc',id);arcSay('');arcDraw();$('#arc-body').scrollTop=0}});b.setAttribute('role','tab');b.setAttribute('aria-selected',id===arcAt);return b}));$('#arc-'+arcAt).scrollIntoView({inline:'center',block:'nearest'});
   if(arcAt==='setups')$('#arc-body').replaceChildren(el('p',{textContent:'Pick what comes closest. It fills in the settings under the other headings, and you can change each of them afterwards. Your alert settings stay as they are.'}),el('div',{className:'setups'},...A.scenarios.map(s=>{const b=el('button',{className:'setup',onclick:async()=>{if(s.id==='race'||s.id==='collector'){if(!await question({title:s.title,text:s.text+' Downloads then start without asking. Switch this on?',yesno:true}))return}arcDo('scenario',s.id)}},el('b',{textContent:s.title}),el('span',{textContent:s.text}));b.setAttribute('aria-pressed',s.on);return b})));
   else{const s=A.sections.find(x=>x.id===arcAt);$('#arc-body').replaceChildren(el('p',{textContent:s.text}),el('div',{className:'opts'},...s.items.map(arcField)),el('div',{className:'acts'},...s.acts.map(a=>el('button',{className:a.main?'main-action':'',textContent:a.label,onclick:()=>arcPress(a)}))),el('pre',{className:'report',textContent:s.report.join('\n'),tabIndex:0}))}
   $('#arc-body').scrollTop=top;if(was)document.getElementById(was)?.focus({preventScroll:true})}
@@ -825,8 +899,8 @@ async function look(){
     const s=await api('/api/state?since='+since);gone=0;state=s;since=s.logNext;
     if(s.version!==version){const l=await api('/api/list');models=l.models;sites=l.sites;version=l.version;index();draw();counted()}
     show()
-  }catch(e){gone++;if(e.answered)note(e.message);else if(gone>2)note('The downloader is closed. Nothing is lost: start it again with Start Web Page, and it carries on.')}
-  timer=setTimeout(look,document.hidden&&!solo?3000:1000)}
+  }catch(e){gone++;if(e.answered)note(e.message);else if(gone>2&&phone)note(navigator.onLine===false?'This phone is offline.':'Your PC does not answer. Check that Tailscale is switched on on this phone, that the PC is awake and that the downloader is open there.');else if(gone>2)note('The downloader is closed. Nothing is lost: start it again with Start Web Page, and it carries on.')}
+  if(!(phone&&document.hidden))timer=setTimeout(look,gone>2?3000:document.hidden&&!solo?3000:1000)}
 let haveKey='';
 function show(){
   const s=state;note(s.windows&&!s.admin?'Running without administrator rights. Downloads to protected folders will fail.':'');
@@ -839,10 +913,10 @@ function show(){
   const set=(id,v)=>{const n=$(id);if(document.activeElement!==n&&n.value!==String(v))n.value=v};
   if(!$('#engine').options.length)$('#engine').append(...Object.entries(s.engines).map(([v,t])=>el('option',{value:v,textContent:t})));
   set('#engine',s.engine);set('#max',s.max);set('#archive',s.archive);set('#refreshhours',s.refreshHours);$('#refresh-text').textContent=s.refreshing??s.refreshText??'';$('#refreshnow').disabled=s.refreshing!=null;
-  $('#hw').textContent=s.hardware||'';$('#root').textContent=`${s.root}${s.free!=null?`\n${size(s.free)} free`:''}${s.temp?`\nUnfinished: ${s.temp}`:''}`;if(s.foldersDue&&!solo&&!dirsAsked){dirsAsked=true;openDirs()}$('#token').textContent=s.token?'Hugging Face token (set)':'Hugging Face token';
+  $('#hw').textContent=s.hardware||'';$('#root').textContent=`${s.root}${s.free!=null?`\n${size(s.free)} free`:''}${s.temp?`\nUnfinished: ${s.temp}`:''}`;if(s.foldersDue&&!solo&&!dirsAsked&&(!phone||s.queue.length)){dirsAsked=true;openDirs()}$('#token').textContent=s.token?'Hugging Face token (set)':'Hugging Face token';
   $('#proxy-now').textContent=s.proxy?(s.proxyReady?`Sites see ${s.proxy}`:`${s.proxy} needs its login again`):'No proxy: sites see your own address.';
   const hk=JSON.stringify([s.have,s.away,s.copies,s.queue.map(v=>v.Name)]);if(hk!==haveKey){haveKey=hk;marks();roomAt=0}if(Date.now()-roomAt>8000)roomLook();
-  $('#arc-note').textContent=s.keeper||'';arcWatch(s);drawPc();drawMeters();showSums();drawDm();optWatch(s);if(s.ask&&!solo)programAsk(s.ask)}
+  $('#arc-note').textContent=s.keeper||'';arcWatch(s);drawPc();drawMeters();showSums();drawDm();optWatch(s);linkShow();if(!solo){askGone(s);if(s.ask)programAsk(s.ask)}if(opt.open&&optAt==='phone'&&Date.now()-remoteAt>1800)remoteLook()}
 
 /* ---------- buttons ---------- */
 const ticked=()=>[...picked];
@@ -858,15 +932,82 @@ $('#folder').onclick=openDirs;
 typed('token','token',{title:'Hugging Face token',text:'Paste a read token. It stays in memory only and is never saved.',secure:true});
 typed('proxy','proxy',()=>({title:'Proxy',text:'Address of your proxy, for example http://address:8080 or socks5://address:1080. Put user:password@ before the address if it needs a login. Leave it empty for no proxy.',value:state?.proxy||''}));
 $('#about').onclick=()=>act('about',{nos:ticked()});$('#refreshnow').onclick=()=>act('refreshnow');$('#openfolder').onclick=()=>act('openfolder');$('#stopjob').onclick=()=>act('stopjob');
-$('#quit').onclick=async()=>{if(await question({title:'Quit',text:'Close the downloader? The queue is kept, and carries on when you open the downloader again.',yesno:true}))act('quit')};
+$('#quit').onclick=async()=>{if(await question({title:'Quit',text:phone?'Close the downloader on the PC? Downloads stop, and you can only open it again at the PC.':'Close the downloader? The queue is kept, and carries on when you open the downloader again.',yesno:true}))act('quit')};
 const ORDER=['model','trend','knowledge','software'];
 function setTab(t){M.turn(Math.sign(ORDER.indexOf(t)-ORDER.indexOf(tab)));tab=t;store.set('tab',t);limitRows=300;draw();$('#main').scrollTop=0}
 $$('[data-tab]').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
-$('#sort').onchange=()=>{limitRows=300;draw()};let qt;$('#q').oninput=()=>{clearTimeout(qt);qt=setTimeout(()=>{limitRows=300;draw()},160)};
+$('#sort').onchange=()=>{limitRows=300;draw()};let qt;$('#q').oninput=()=>{if(live&&/^https:\/\/\S+\/\S+$/.test($('#q').value.trim())){const u=$('#q').value.trim();$('#q').value='';return openLink(u)}clearTimeout(qt);qt=setTimeout(()=>{limitRows=300;draw()},160)};
 const allOpen=()=>{const cats=[...new Set(visible().map(m=>m.cat))],full=cats.every(c=>open.has(c));cats.forEach(c=>full?open.delete(c):open.add(c));store.set('open',[...open]);draw();};$('#expand').onclick=allOpen;
-function theme(t){document.documentElement.dataset.theme=t;$('#theme').textContent=t==='dark'?'Light':'Dark';store.set('theme',t)}
+function theme(t){document.documentElement.dataset.theme=t;$('meta[name=theme-color]').content=t==='dark'?'#263145':'#F5F2EC';$('#theme').textContent=t==='dark'?'Light':'Dark';store.set('theme',t)}
 const flip=()=>theme(document.documentElement.dataset.theme==='dark'?'light':'dark');$('#theme').onclick=()=>M.reveal(flip,$('#theme'));theme(store.get('theme','dark'));M.start();
 const toggleLog=()=>{const l=$('#log');l.hidden=!l.hidden;$('#toggle-log').textContent=l.hidden?'Show log':'Hide log'};$('#toggle-log').onclick=toggleLog;
+
+/* ---------- phone: views, pairing, notifications ---------- */
+function setView(v){const h=document.documentElement;if(!isSmall())return;const same=h.dataset.view===v;h.dataset.view=v;$('#dm').hidden=v!=='queue';$$('#nav [data-view]').forEach(b=>b.dataset.view===v?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));if(v==='queue')drawDm();if(!same)scrollTo(0,0);try{sessionStorage.setItem('aimd-view',v)}catch{}}
+function fitScreen(){const h=document.documentElement,on=isSmall();h.classList.toggle('small',on);$('#dm h2').textContent=on?'Downloads':'Download manager';if(on){let v='queue';try{v=sessionStorage.getItem('aimd-view')||v}catch{}setView(live?v:'list')}else if(h.dataset.view){delete h.dataset.view;$('#dm').hidden=!solo}}
+mq.addEventListener('change',fitScreen);$$('#nav [data-view]').forEach(b=>b.onclick=()=>setView(b.dataset.view));$('#nav-link').onclick=()=>openLink();
+$('#pickbar-go').onclick=()=>$('#download').click();$('#pickbar-clear').onclick=()=>$('#clear').click();
+$('#m-opt').onclick=()=>openOpt();$('#m-phone').onclick=$('#remote-open').onclick=()=>openOpt('phone');$('#m-help').onclick=()=>showHelp('steps');$('#m-theme').onclick=flip;
+const pairBox=$('#pair');pairBox.addEventListener('cancel',e=>e.preventDefault());
+function showPair(t){clearTimeout(timer);$('#pair-error').textContent=t||'';if(!pairBox.open){pairBox.showModal();$('#pair-code').focus()}}
+async function pairNow(code){
+  const name=apple?(/iPad/.test(navigator.userAgent)||navigator.platform==='MacIntel'?'iPad':'iPhone'):/Android/.test(navigator.userAgent)?'Android phone':'Browser';
+  try{const r=await fetch('/api/pair',{method:'POST',body:JSON.stringify({code,name}),cache:'no-store'}),j=await r.json();if(!r.ok)throw new Error(j.error||'That did not work.');
+    key=j.key;store.set('phone-key',key);history.replaceState(null,'','/#key='+key);if(pairBox.open)pairBox.close();phoneReady();say('This phone is paired.')}
+  catch(e){showPair(e instanceof TypeError||e instanceof SyntaxError?'The PC did not answer. Try again.':e.message)}}
+$('#pair-go').onclick=e=>{e.preventDefault();const c=$('#pair-code').value.replace(/\D/g,'');if(c.length!==8)return $('#pair-error').textContent='The code has eight digits.';pairNow(c)};
+function phoneStart(){
+  document.head.append(el('link',{rel:'apple-touch-icon',href:'/icon.png'}));if(navigator.serviceWorker&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{});
+  if(pairCode){const c=pairCode;pairCode='';history.replaceState(null,'','/');pairNow(c)}else if(key)phoneReady();else showPair()}
+function phoneReady(){
+  $('link[rel=manifest]')?.remove();document.head.append(el('link',{rel:'manifest',href:'/app.webmanifest?k='+key}));
+  $('#install').classList.toggle('on',apple&&!standalone&&!store.get('install-seen',false));look()}
+$('#install-ok').onclick=()=>{store.set('install-seen',true);$('#install').classList.remove('on')};
+const bytesOf=t=>Uint8Array.from(atob(t.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+async function pushOn(){
+  // The question of the phone has to come straight from the tap.
+  let allowed;try{allowed=await Notification.requestPermission()}catch{allowed='denied'}
+  if(allowed!=='granted'){remoteKey='';remoteLook();return optSay('Notifications are not allowed on this phone. You can change that in its Settings, Notifications.',true)}
+  try{optSay('Switching on…');const {key:k}=await api('/api/push'),reg=await navigator.serviceWorker.ready;await(await reg.pushManager.getSubscription())?.unsubscribe();
+    const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytesOf(k)});await optDo('pushon',{sub:sub.toJSON()})}
+  catch(e){optSay('That did not work: '+e.message,true)}remoteKey='';poke();setTimeout(remoteLook,400)}
+
+/* ---------- phone remote: what the PC and the phone show under Options ---------- */
+let remoteKey='',remoteAt=0;
+async function remoteLook(){
+  remoteAt=Date.now();const box=$('#remote-body'),P=(t,p={})=>el('p',{textContent:t,...p}),B=(t,f,main)=>el('button',{textContent:t,onclick:f,className:main?'main-action':''}),go=async(op,more)=>{await optDo(op,more||{});remoteKey='';remoteLook()};
+  if(phone){
+    const r=state?.remote||{},can='Notification'in window&&'PushManager'in window&&!!navigator.serviceWorker,k=JSON.stringify([r,can,can&&Notification.permission]);if(k===remoteKey)return;remoteKey=k;
+    box.replaceChildren(el('h3',{textContent:'This phone'}),P(`Paired as ${r.name||'phone'}.`),el('h3',{textContent:'Notifications'}),
+      ...(!can?[P(apple&&!standalone?'Notifications work from the Home Screen only. Tap Share, then Add to Home Screen, open it from there and come back to this page.':'This browser cannot show notifications.')]
+        :r.push?[P('On. You get one when a download needs an answer.'),el('div',{className:'acts'},B('Send a test',()=>go('pushtest')),B('What else to send',()=>{opt.close();openArc('alerts')}),B('Switch off',()=>go('pushoff')))]
+        :Notification.permission==='denied'?[P('Notifications are switched off for this app. Allow them in the Settings of your phone, under Notifications.')]
+        :[P('Get a message on this phone when a download needs an answer, and when the queue is finished or something fails.'),el('div',{className:'acts'},B('Switch on notifications',pushOn,true))]),
+      el('h3',{textContent:'Unpair'}),el('div',{className:'acts'},B('Forget this phone',async()=>{opt.close();if(await question({title:'Forget this phone',text:'It can then only get in again with a new code from the PC.',yesno:true})){await act('forget');store.set('phone-key','');key='';showPair()}})));return}
+  let v;try{v=await api('/api/remote')}catch{return}const k=JSON.stringify(v);if(k===remoteKey)return;remoteKey=k;
+  const title={on:'The phone remote is on',starting:'Connecting…',consent:'Tailscale needs your permission',problem:'Not connected yet'}[v.state]||'The phone remote is off';
+  const text=v.state==='on'?`Your phone can see and control this downloader from anywhere, over your own Tailscale network (${v.login}). It works while this program is open and the PC is awake.`:v.state==='off'?'See and control your downloads from your phone. It uses Tailscale, a free private network between your own devices. Nothing is put on the internet.':v.text;
+  const kids=[el('h3',{textContent:title}),P(text),el('div',{className:'acts'},B(v.on?'Switch off':'Switch on',()=>go(v.on?'remoteoff':'remoteon'),!v.on),v.state==='problem'?B('Try again',()=>go('remoteon')):null,v.link?B('Open the link',()=>window.open(v.link,'_blank','noopener')):null,v.state==='on'?B('New code',()=>go('remotecode')):null)];
+  if(v.code){const n=v.qr.length,s=document.createElementNS('http://www.w3.org/2000/svg','svg'),p=document.createElementNS(s.namespaceURI,'path');s.setAttribute('viewBox',`0 0 ${n} ${n}`);s.setAttribute('role','img');s.setAttribute('aria-label','Code for the camera of your phone');
+    p.setAttribute('d',v.qr.map((r,y)=>[...r.matchAll(/1+/g)].map(m=>`M${m.index},${y}h${m[0].length}v1h-${m[0].length}z`).join('')).join(''));s.append(p);
+    kids.push(el('h3',{textContent:'Pair a phone'}),el('ol',{},...['Install Tailscale on the phone, sign in with the same account and switch it on.','Point the camera of the phone at this code and open the link.','On an iPhone: tap Share, then Add to Home Screen, and open it from there.'].map(t=>el('li',{textContent:t}))),el('div',{className:'qr'},s),P('Or open the address and type the code:'),el('strong',{className:'code',textContent:v.code}),P(`${v.url}\nThe code works once, for ${v.minutes} more minute${v.minutes===1?'':'s'}.`))}
+  if(v.phones.length)kids.push(el('h3',{textContent:'Paired phones'}),el('div',{className:'phones'},...v.phones.map(f=>el('div',{},el('span',{textContent:`${f.name}, since ${f.added}${f.seen?`, last seen ${f.seen}`:''}${f.push?', gets notifications':''}`}),B('Remove',()=>go('remotedrop',{id:f.id}))))));
+  box.replaceChildren(...kids)}
+
+/* ---------- add by link ---------- */
+const linkBox=$('#link');let linkWait=false,linkSeen='';
+function linkReset(){linkSeen='';$('#link-out').replaceChildren();$('#link-add').hidden=true;$('#link-look').hidden=false;$('#link-look').disabled=false}
+function openLink(u){if(!live)return say('Open Start Web Page to use this.');linkWait=false;linkReset();$('#link-url').value=typeof u==='string'?u:'';$('#link-paste').hidden=!navigator.clipboard?.readText;if(!linkBox.open)linkBox.showModal();if(typeof u==='string')linkLook();else $('#link-url').focus()}
+async function linkLook(){const u=$('#link-url').value.trim(),out=$('#link-out');if(!u)return $('#link-url').focus();linkReset();$('#link-look').disabled=true;out.replaceChildren(el('p',{className:'busy-text',textContent:'Looking up what is there…'}));
+  try{await api('/api/do',{op:'link',url:u});linkWait=true;poke()}catch(e){linkWait=false;$('#link-look').disabled=false;out.replaceChildren(el('p',{className:'bad-text',textContent:e.answered?e.message:'The PC did not answer. Try again.'}))}}
+function linkShow(){const a=state?.adding;if(!linkWait||!linkBox.open||!a||a.state==='busy'||linkSeen===a.id)return;linkSeen=a.id;linkWait=false;const out=$('#link-out');$('#link-look').disabled=false;
+  if(a.state==='error')return out.replaceChildren(el('p',{className:'bad-text',textContent:a.text}));
+  const list=el('div',{className:'picks'}),sum=el('p',{style:'font-weight:600'});pickList(list,a.choices.map(c=>({v:c.n,t:c.label+(c.count>1?` (${c.count} files)`:''),s:c.size,on:c.tick,alone:c.alone,fit:c.fit})));
+  list.onpick=()=>{const b=pickedIn(list).reduce((n,i)=>n+(a.choices[+i].size||0),0),free=state?.free;sum.textContent=b?`${size(b)}${free!=null?`, ${size(free)} free`:''}`:'';sum.style.color=free!=null&&b>free?'var(--bad)':'';$('#link-add').disabled=!pickedIn(list).length};
+  out.replaceChildren(el('h3',{textContent:a.name}),el('p',{textContent:[a.use,a.license,a.text].filter(Boolean).join('. '),style:'color:var(--muted)'}),list,sum);list.onpick();$('#link-look').hidden=true;$('#link-add').hidden=false;{const on=list.querySelector(':checked');if(on)list.scrollTop=Math.max(0,on.closest('label').offsetTop-list.offsetTop-list.clientHeight/2)}
+  $('#link-add').onclick=async()=>{if(await act('linkadd',{id:a.id,picks:pickedIn(list).map(Number)})){linkBox.close();afterAdd()}}}
+$('#link-look').onclick=linkLook;$('#link-url').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();linkLook()}};$('#link-url').oninput=linkReset;$('#link-no').onclick=()=>linkBox.close();linkBox.onclose=()=>{if(linkWait||linkSeen)act('linkdrop');linkWait=false};
+$('#link-paste').onclick=async()=>{try{$('#link-url').value=(await navigator.clipboard.readText()).trim();linkLook()}catch{$('#link-url').focus()}};$('#link-open').onclick=()=>openLink();
 
 /* ---------- help ---------- */
 const H=DATA.help,help=$('#help');
@@ -884,17 +1025,18 @@ document.addEventListener('keydown',e=>{
   const k=e.key.toLowerCase(),typing=e.target.matches('input:not([type=checkbox]),select,textarea');
   if((e.ctrlKey||e.metaKey)&&(k==='k'||k==='f')&&!solo){e.preventDefault();$('#q').focus();$('#q').select();return}
   if(e.key==='F1'){e.preventDefault();showHelp('keys');return}
-  if(e.key==='Escape'){hideTip();if(opt.open||help.open||ask.open||sums.open||pc.open||arc.open||dirs.open||fold.open)return;if($('#q').value&&typing){$('#q').value='';draw()}else if(!$('#dm').hidden&&!solo)showDm(false);return}
-  if(typing||e.ctrlKey||e.metaKey||e.altKey||help.open&&k!=='?'||opt.open||ask.open||sums.open||pc.open||arc.open||dirs.open||fold.open)return;
+  if(e.key==='Escape'){hideTip();if(document.querySelector('dialog[open]'))return;if($('#q').value&&typing){$('#q').value='';draw()}else if(!$('#dm').hidden&&!solo)showDm(false);return}
+  if(typing||e.ctrlKey||e.metaKey||e.altKey||help.open&&k!=='?'||opt.open||ask.open||sums.open||pc.open||arc.open||dirs.open||fold.open||linkBox.open||infoBox.open||pairBox.open)return;
   const map=solo?{p:pauseAll,o:pauseRest,v:estimate,z:sortSize,f:partsEvery}:{o:pauseRest,v:estimate,z:sortSize,f:partsEvery,d:()=>$('#download').click(),p:pauseAll,r:()=>$('#resume').click(),q:toggleDm,s:()=>openOpt(),t:()=>{setTab('trend');act('trending')},1:()=>setTab('model'),2:()=>setTab('trend'),3:()=>setTab('knowledge'),4:()=>setTab('software'),'/':()=>$('#q').focus(),
-    a:()=>{ownIndex();for(const c of $$('#list .card')){const m=byNo.get(+c.dataset.no);if(m&&!owned(m))picked.add(m.no)}draw();counted()},c:()=>$('#clear').click(),m:openSums,g:openPc,k:openArc,e:allOpen,l:toggleLog,i:()=>$('#theme').click(),'?':()=>showHelp('keys'),h:()=>showHelp('steps')};
+    a:()=>{ownIndex();for(const c of $$('#list .card')){const m=byNo.get(+c.dataset.no);if(m&&!owned(m))picked.add(m.no)}draw();counted()},c:()=>$('#clear').click(),m:openSums,g:openPc,k:openArc,n:()=>openLink(),w:()=>openOpt('phone'),e:allOpen,l:toggleLog,i:()=>$('#theme').click(),'?':()=>showHelp('keys'),h:()=>showHelp('steps')};
   if(map[k]){e.preventDefault();map[k]()}});
 
 /* ---------- start ---------- */
+fitScreen();
 if(solo){document.body.classList.add('solo');$('#dm').hidden=false}
 if(!live){$$('.live').forEach(b=>b.disabled=true);note('You are looking at the list only. To download from here, open Start Web Page in the same folder.');$('#status').textContent=`${models.length} entries, list from ${DATA.date}.`;$('#log').hidden=true;$('#toggle-log').hidden=true}
-draw();counted();if(live)look();
-document.addEventListener('visibilitychange',()=>{if(live&&!document.hidden)poke()});
+draw();counted();if(phone)phoneStart();else if(live)look();
+document.addEventListener('visibilitychange',()=>{if(live&&!document.hidden&&(key||!phone))poke()});
 </script>
 </body>
 </html>

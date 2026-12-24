@@ -1073,3 +1073,161 @@ Describe 'estimates, sorting and separate files' {
         $null = Switch-Estimate; $script:PeekTodo.Count | Should -Be 0; $script:PeekAll | Should -Be 0
     }
 }
+
+Describe 'the phone remote' {
+    BeforeEach {
+        $script:Shared = New-Shared
+        $script:keepPhones = $PhonesPath; $PhonesPath = Join-Path $TestDrive "phones-$([guid]::NewGuid().ToString('N'))"
+        $script:Phones = $null; $script:PairCode = $null
+        $script:RemoteOn = $true
+        $script:Remote = @{ State = 'on'; Text = ''; Link = ''; Host = 'pc.tail1.ts.net:8443'; Login = 'me@example.com'; Url = 'https://pc.tail1.ts.net:8443/' }
+        $script:good = @{ host = 'pc.tail1.ts.net:8443'; 'tailscale-user-login' = 'me@example.com'; 'x-forwarded-for' = '100.64.0.2' }
+    }
+    AfterEach { $PhonesPath = $script:keepPhones; $script:Phones = $null; $script:RemoteOn = $false; $script:Remote = @{ State = 'off'; Text = ''; Link = ''; Host = ''; Login = ''; Url = '' }; $script:Opt = @{} }
+
+    It 'lets in the PC and your own phone, and nobody else' {
+        Get-WebCaller @{ Headers = @{ host = '127.0.0.1:8765' } } 8765 | Should -Be 'pc'
+        Get-WebCaller @{ Headers = $good } 8765 | Should -Be 'phone'
+        foreach ($change in @{ host = 'evil.com' }, @{ host = '127.0.0.1:8765' }, @{ 'tailscale-user-login' = 'you@example.com' }, @{ 'tailscale-user-login' = '' }, @{ 'tailscale-funnel-request' = '?1' }) {
+            $h = $good.Clone(); foreach ($k in $change.Keys) { $h[$k] = $change[$k] }
+            Get-WebCaller @{ Headers = $h } 8765 | Should -Be ''
+        }
+        Get-WebCaller @{ Headers = @{ host = 'pc.tail1.ts.net:8443' } } 8765 | Should -Be ''
+        $script:Remote.State = 'starting'; Get-WebCaller @{ Headers = $good } 8765 | Should -Be ''
+        $script:Remote.State = 'on'; $script:RemoteOn = $false; Get-WebCaller @{ Headers = $good } 8765 | Should -Be ''
+    }
+    It 'pairs once with a code, and keeps only a fingerprint of the key' {
+        New-PairCode; $code = $script:PairCode.Code
+        $key = Add-Phone $code.Insert(4, ' ') 'iPhone <b>'
+        $key | Should -Match '^[0-9a-f]{64}$'
+        (Find-Phone $key).name | Should -Be 'iPhone b'
+        { Add-Phone $code 'again' } | Should -Throw '*not valid any more*'
+        $script:Phones = $null
+        (Find-Phone $key).name | Should -Be 'iPhone b'
+        (ConvertTo-Json $script:Phones -Depth 5) | Should -Not -Match $key
+        Find-Phone ('0' * 64) | Should -BeNullOrEmpty
+        $null = Remove-Phone (Find-Phone $key).id
+        Find-Phone $key | Should -BeNullOrEmpty
+    }
+    It 'gives up a code after five wrong tries and after ten minutes' {
+        New-PairCode; $code = $script:PairCode.Code; $wrong = if ($code -eq '00000000') { '11111111' } else { '00000000' }
+        1..5 | ForEach-Object { { Add-Phone $wrong 'x' } | Should -Throw 'Wrong code*' }
+        { Add-Phone $code 'x' } | Should -Throw '*not valid any more*'
+        New-PairCode; $script:PairCode.Until = [DateTime]::UtcNow.AddSeconds(-1)
+        { Add-Phone $script:PairCode.Code 'x' } | Should -Throw '*not valid any more*'
+    }
+    It 'does not let a phone change who gets in' {
+        $script:Caller = 'phone'; $script:Phone = @{ id = 'a'; name = 'x' }
+        try { foreach ($op in 'remoteon', 'remoteoff', 'remotecode', 'remotedrop') { { Invoke-WebAction ([pscustomobject]@{ op = $op; id = 'a' }) } | Should -Throw '*at the PC*' } }
+        finally { $script:Caller = 'pc'; $script:Phone = $null }
+        { Invoke-WebAction ([pscustomobject]@{ op = 'pushon' }) } | Should -Throw '*for the phone*'
+    }
+    It 'takes only addresses of known notification services' {
+        $keys = [pscustomobject]@{ p256dh = ConvertTo-B64Url ([byte[]](, [byte]4 + [byte[]]::new(64))); auth = ConvertTo-B64Url ([byte[]]::new(16)) }
+        (ConvertTo-PushSub ([pscustomobject]@{ endpoint = 'https://web.push.apple.com/abc'; keys = $keys })).endpoint | Should -Be 'https://web.push.apple.com/abc'
+        foreach ($bad in 'http://web.push.apple.com/a', 'https://evil.com/a', 'https://web.push.apple.com.evil.com/a', 'https://web.push.apple.com:444/a', 'https://127.0.0.1/a', 'file:///c:/x', '') { { ConvertTo-PushSub ([pscustomobject]@{ endpoint = $bad; keys = $keys }) } | Should -Throw }
+    }
+    It 'encrypts a notification so that only the phone can read it' {
+        $phone = [System.Security.Cryptography.ECDiffieHellman]::Create([System.Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+        $q = $phone.ExportParameters($false).Q; $theirs = [byte[]](, [byte]4 + $q.X + $q.Y); $auth = [System.Security.Cryptography.RandomNumberGenerator]::GetBytes(16)
+        $body = New-PushBody @{ p256dh = ConvertTo-B64Url $theirs; auth = ConvertTo-B64Url $auth } ([Text.Encoding]::UTF8.GetBytes('needs an answer'))
+        [Text.Encoding]::ASCII.GetString($body) | Should -Not -Match 'answer'
+        # what the phone does with it
+        $salt = [byte[]]$body[0..15]; $ours = [byte[]]$body[21..85]; $cipher = [byte[]]$body[86..($body.Length - 17)]; $tag = [byte[]]$body[($body.Length - 16)..($body.Length - 1)]
+        $p = [System.Security.Cryptography.ECParameters]::new(); $p.Curve = [System.Security.Cryptography.ECCurve+NamedCurves]::nistP256; $pt = [System.Security.Cryptography.ECPoint]::new(); $pt.X = [byte[]]$ours[1..32]; $pt.Y = [byte[]]$ours[33..64]; $p.Q = $pt
+        $prk = $phone.DeriveKeyFromHmac([System.Security.Cryptography.ECDiffieHellman]::Create($p).PublicKey, 'SHA256', $auth)
+        $ikm = Get-Hmac $prk ([byte[]]([Text.Encoding]::ASCII.GetBytes("WebPush: info`0") + $theirs + $ours + [byte]1)); $prk = Get-Hmac $salt $ikm
+        $cek = [byte[]](Get-Hmac $prk ([byte[]]([Text.Encoding]::ASCII.GetBytes("Content-Encoding: aes128gcm`0") + [byte]1)))[0..15]; $nonce = [byte[]](Get-Hmac $prk ([byte[]]([Text.Encoding]::ASCII.GetBytes("Content-Encoding: nonce`0") + [byte]1)))[0..11]
+        $plain = [byte[]]::new($cipher.Length); [System.Security.Cryptography.AesGcm]::new($cek).Decrypt($nonce, $cipher, $tag, $plain, $null)
+        [Text.Encoding]::UTF8.GetString($plain, 0, $plain.Length - 1) | Should -Be 'needs an answer'
+        $plain[-1] | Should -Be 2
+    }
+    It 'takes a free port at Tailscale and leaves the ones of others alone' {
+        Select-ServePort @{} 0 | Should -Be 8443
+        Select-ServePort @{ TCP = @{ '8443' = @{ HTTPS = $true } } } 0 | Should -Be 9443
+        $mine = @{ TCP = @{ '8443' = @{ HTTPS = $true } }; Web = @{ 'pc.x.ts.net:8443' = @{ Handlers = @{ '/' = @{ Proxy = 'http://127.0.0.1:8766' } } } } }
+        Select-ServePort $mine 8443 | Should -Be 8443
+        $mine.Web['pc.x.ts.net:8443'].Handlers['/'].Proxy = 'http://192.168.1.5:80'
+        Select-ServePort $mine 8443 | Should -Be 9443
+    }
+    It 'waits longer for an answer only when a phone gets notifications' {
+        Get-AskWait | Should -Be 90
+        New-PairCode; $key = Add-Phone $script:PairCode.Code 'x'; (Find-Phone $key).sub = @{ endpoint = 'x' }
+        Get-AskWait | Should -Be 600
+        $script:RemoteOn = $false; Get-AskWait | Should -Be 90
+    }
+    It 'tells the phone once about a question, and not while somebody looks' {
+        Mock Start-Alert { $script:told += 1 }; Mock Test-CanAlert { $true }; Mock Get-PendingAsk { @{ Shared = $script:Shared; Ask = @{ Id = 'q1'; Prompt = 'Which files? e.g. 1,3-4,S  (suggested for this PC: 1. Empty = cancel)' } } }
+        $script:told = 0; $script:AskTold = ''; $script:Leaving = $false; $script:Alerter = $null; $script:PhoneLook = [DateTime]::MinValue
+        Update-AskAlert; $script:told | Should -Be 0
+        $script:AskFrom.At = [DateTime]::UtcNow.AddSeconds(-11)
+        $script:PhoneLook = [DateTime]::UtcNow; Update-AskAlert; $script:told | Should -Be 0
+        $script:PhoneLook = [DateTime]::MinValue; Update-AskAlert; Update-AskAlert; $script:told | Should -Be 1
+        Get-AskText (Get-PendingAsk) | Should -Be 'Which files?'
+    }
+    It 'draws a code of the right size with its three corners' {
+        $rows = Get-QrRows 'https://desktop-abc123.tail12345.ts.net:8443/#pair=12345678'
+        $rows.Count | Should -Be 33
+        foreach ($r in $rows) { $r | Should -Match '^[01]{33}$' }
+        foreach ($corner in $rows[0].Substring(0, 8), $rows[0].Substring(25) , $rows[26].Substring(0, 8)) { $corner | Should -Match '1111111' }
+    }
+}
+
+Describe 'adding a download by its link' {
+    It 'understands <Text>' -ForEach @(
+        @{ Text = 'https://huggingface.co/Qwen/Qwen3-4B-GGUF'; Source = 'Qwen/Qwen3-4B-GGUF'; File = '' }
+        @{ Text = 'Qwen/Qwen3-4B-GGUF'; Source = 'Qwen/Qwen3-4B-GGUF'; File = '' }
+        @{ Text = 'huggingface.co/a/b/tree/main/Q4_K_M?x=1#y'; Source = 'a/b'; File = 'Q4_K_M/' }
+        @{ Text = 'https://huggingface.co/a/b/blob/main/sub/m%20x.gguf'; Source = 'a/b'; File = 'sub/m x.gguf' }
+        @{ Text = 'https://huggingface.co/datasets/a/b'; Source = 'data:a/b'; File = '' }
+        @{ Text = 'https://github.com/a/b.git'; Source = 'gh:a/b'; File = '' }
+        @{ Text = 'https://github.com/a/b/releases/tag/v1'; Source = 'gh:a/b'; File = '' }
+        @{ Text = 'https://github.com/a/b/releases/download/v1/x.zip'; Source = 'file:https://github.com/a/b/releases/download/v1/x.zip'; File = '' }
+        @{ Text = 'https://example.com/d/m.gguf?download=true'; Source = 'file:https://example.com/d/m.gguf?download=true'; File = '' }
+    ) { $l = ConvertFrom-Link $Text; $l.Source | Should -Be $Source; $l.File | Should -Be $File }
+    It 'refuses <_>' -ForEach 'http://example.com/a.zip', 'file:///c:/a.zip', 'https://127.0.0.1/a.zip', 'https://[::1]/a.zip', 'https://localhost/a.zip', 'https://nas.local/a.zip', 'https://u:p@example.com/a.zip', 'https://example.com/', 'https://huggingface.co/Qwen', 'https://huggingface.co/spaces/a/b', 'hello there', '' {
+        { ConvertFrom-Link $_ } | Should -Throw
+    }
+    It 'keeps the parts of one size together and suggests the largest that fits' {
+        $files = @(@('README.md', 1000), @('m-Q4_K_M.gguf', 8e9), @('m-Q8_0.gguf', 15e9), @('F16/m-F16-00001-of-00002.gguf', 20e9), @('F16/m-F16-00002-of-00002.gguf', 9e9), @('mmproj-F16.gguf', 9e8) | ForEach-Object { [pscustomobject]@{ path = $_[0]; size = [long]$_[1] } })
+        $c = @(Get-HfChoices $files '' 24)
+        $c[0].alone | Should -BeTrue; $c[0].size | Should -Be 52900001000
+        $big = $c | Where-Object { $_.label -like 'F16*' }; $big.count | Should -Be 2; $big.size | Should -Be 29000000000
+        @($files.path | Where-Object { $_ -like $big.files }).Count | Should -Be 2
+        @($c | Where-Object { $_.tick }).label | Should -Be 'm-Q8_0.gguf', 'mmproj-F16.gguf'
+        @(Get-HfChoices $files '' 0 | Where-Object { $_.tick }).label | Should -Be 'm-Q4_K_M.gguf', 'mmproj-F16.gguf'
+        @(Get-HfChoices $files 'm-Q8_0.gguf' 24 | Where-Object { $_.tick }).label | Should -Be 'm-Q8_0.gguf'
+    }
+    It 'matches a strange file name only with itself' {
+        'a[1].bin' | Should -BeLike (ConvertTo-Pattern 'a[1].bin')
+        'a1.bin' | Should -Not -BeLike (ConvertTo-Pattern 'a[1].bin')
+        { ConvertTo-Pattern 'a;!b' } | Should -Throw
+    }
+    It 'puts the choice in the queue and keeps it in the list' {
+        $was = $LinksPath; $LinksPath = Join-Path $TestDrive 'links.json'; $script:Shared = New-Shared
+        Mock Add-Downloads { $script:added = $Names; 1 }
+        try {
+            $rows = @([pscustomobject]@{ label = 'Everything on the page'; files = ''; size = 3e9; count = 3; tick = $false; alone = $true; kind = 'all' }, [pscustomobject]@{ label = 'zz-Q4.gguf'; files = 'zz-Q4.gguf'; size = 1.5e9; count = 1; tick = $true; alone = $false; kind = 'gguf' })
+            $view = { @{ id = 'x1'; state = 'ready'; name = 'zz-GGUF'; text = ''; data = @{ source = 'nobody/zz-GGUF'; name = 'zz-GGUF'; use = 'Chat'; license = 'mit'; gated = $false; kind = 'model'; choices = $rows } } }
+            $script:LinkView = & $view
+            { Add-Link 'other' @(1) } | Should -Throw; { Add-Link 'x1' @() } | Should -Throw; { Add-Link 'x1' @(7) } | Should -Throw
+            Add-Link 'x1' @(1) | Should -Be 'zz-Q4 is in the queue.'
+            $m = $script:Models | Where-Object { $_.Name -eq 'zz-Q4' }; $m.GB | Should -Be '1.5'; $m.Files | Should -Be 'zz-Q4.gguf'; $ByNo[$m.No].Name | Should -Be 'zz-Q4'
+            $script:LinkView = & $view; $null = Add-Link 'x1' @(0, 1); $script:added | Should -Be 'zz-GGUF'
+            $script:LinkView = & $view; $null = Add-Link 'x1' @(1); $script:added | Should -Be 'zz-Q4'
+            Import-Trending
+            @($script:Models | Where-Object { $_.Category -eq $LinkCategory }).Count | Should -Be 2
+        }
+        finally { $LinksPath = $was; Import-Trending }
+        @($script:Models | Where-Object { $_.Category -eq $LinkCategory }).Count | Should -Be 0
+    }
+    It 'takes the chosen GitHub files without asking, and asks when the names have changed' {
+        Mock Get-GitHubRelease { [pscustomobject]@{ tag_name = 'v2'; prerelease = $false; assets = @([pscustomobject]@{ name = 'app-2.zip'; size = 5; digest = ''; browser_download_url = 'https://github.com/a/b/releases/download/v2/app-2.zip' }) } }
+        Mock Read-Host { '' }
+        @(Get-GitHubPlan 'a/b' 'app-2.zip;@source').path | Should -Be 'app-2.zip', 'b-v2-source.zip'
+        Should -Invoke Read-Host -Times 0 -Exactly
+        Get-GitHubPlan 'a/b' 'app-1.zip' | Should -BeNullOrEmpty
+        Should -Invoke Read-Host -Times 1 -Exactly
+        $script:AskChoices.t | Should -Be 'app-2.zip', 'Source code (zip)'
+    }
+}
