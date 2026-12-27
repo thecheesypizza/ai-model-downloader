@@ -6,5 +6,6 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+echo Starting the AI Model Downloader. This can take a minute.
 pwsh -NoProfile -ExecutionPolicy Bypass -File "%~dp0Get-AIModels.ps1" -Web %*
 if errorlevel 1 pause

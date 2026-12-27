@@ -1348,3 +1348,32 @@ Describe 'the folder tree' {
         foreach ($n in 'FolderItems', 'TreeOptButton') { $OptionsXaml | Should -Match "x:Name=`"$n`"" }
     }
 }
+
+Describe 'opening it while another copy is there' {
+    BeforeAll { $base = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')); $null = [IO.Directory]::CreateDirectory($base); $ShowPath = Join-Path $base 'show'; $QueuePath = Join-Path $base 'queue.json'; $StartLog = Join-Path $base 'log.txt'
+        $sleeper = { $p = Start-Process -FilePath $Pwsh -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 60' -PassThru; [IO.File]::WriteAllText($QueuePath, (@{ running = $true; pid = $p.Id; started = $p.StartTime.ToUniversalTime().ToString('o'); items = @() } | ConvertTo-Json)); $p } }
+    It 'goes on as soon as the old one has closed' { $p = & $sleeper; $p.Kill(); $p.WaitForExit(); Wait-OtherCopy 5 | Should -Be 'gone'; [IO.File]::Exists($ShowPath) | Should -BeFalse }
+    It 'waits, and says when it does not answer' { $p = & $sleeper; try { Wait-OtherCopy 1 | Should -Be 'busy' } finally { $p.Kill() } }
+    It 'ends a copy that hangs only after a yes' {
+        $p = & $sleeper; Mock Read-Host { 'n' }; Stop-OtherCopy $false | Should -BeFalse; $p.HasExited | Should -BeFalse
+        Mock Read-Host { '' }; Stop-OtherCopy $false | Should -BeTrue; $p.WaitForExit(5000) | Should -BeTrue
+    }
+    It 'never ends a program that only got the same number' {
+        $p = & $sleeper; $f = Read-QueueOwner; $f.started = [DateTime]::UtcNow.AddHours(-3).ToString('o'); [IO.File]::WriteAllText($QueuePath, ($f | ConvertTo-Json)); Mock Read-Host { '' }
+        $null = Stop-OtherCopy $false; $p.HasExited | Should -BeFalse; $p.Kill()
+    }
+}
+
+Describe 'looking at what is there without opening it' {
+    It 'never opens a finished or paused file, and still knows the sizes' {
+        $script:Root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')); $script:Temp = ''; $script:OldTemps = @(); $script:Places = @()
+        foreach ($x in @('one', 'complete'), @('two', 'paused'), @('three', 'downloading')) {
+            $d = Join-Path $script:Root $x[0]; $null = [IO.Directory]::CreateDirectory($d); [IO.File]::WriteAllText((Join-Path $d 'a'), '12345'); [IO.File]::WriteAllText((Join-Path $d 'b.partial'), '123')
+            Save-Manifest $d ([pscustomobject]@{ name = $x[0]; status = $x[1]; updated = ''; downloaded = 0; files = @([pscustomobject]@{ path = 'a'; size = 5; done = $true }, [pscustomobject]@{ path = 'b'; size = 9; done = $false }) })
+        }
+        Mock Get-Length { 1000 }
+        $by = @{}; foreach ($d in Get-Downloads) { $by[$d.Name] = $d.Have }
+        $by.one | Should -Be 8; $by.two | Should -Be 8; $by.three | Should -Be 1005; Should -Invoke Get-Length -Times 1 -Exactly
+        Get-ListedLength (Join-Path $script:Root 'nothing') | Should -Be 0
+    }
+}

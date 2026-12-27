@@ -1,5 +1,6 @@
 # made while running or testing
 Speed report.txt
+Startup log.txt
 *.before-*
 .handoff/
 CLAUDE.md
