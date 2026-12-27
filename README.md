@@ -91,6 +91,7 @@ The list refreshes itself every 12 hours with what is new and popular. You can s
 - **What is in it?** Open any item to see its separate files.
 - **Will it fit?** Needed and free space, for every drive.
 - **Why is it slow?** One button measures the source, your line and your drive, and tells you which one it is.
+- **Tidy folders.** *Organize into folders* sorts your downloads into Models, Software and Knowledge, with the sections of the list. You see the plan first, and one button puts it all back.
 - **Where does it go?** Right-click an item to send it to another folder or drive, even while it runs.
 
 <br clear="right">
@@ -167,6 +168,7 @@ The same keys work in the window and on the web page. Press <kbd>?</kbd> in the 
 | <kbd>G</kbd> | Read my graphics card, processor, memory and drives |
 | <kbd>M</kbd> | Verify a file against an MD5 / SHA checksum |
 | <kbd>K</kbd> | Archive tools: planner, drives, health, rules, trials, alerts |
+| <kbd>B</kbd> | Organize my downloads into folders like the list |
 | <kbd>N</kbd> | Add a download by its link |
 | <kbd>W</kbd> | Phone remote: control the downloads from your phone |
 | <kbd>E</kbd> | Open or close all categories |

@@ -1827,26 +1827,26 @@ function Save-Manifest([string]$Folder, $Manifest) {
 
 function Get-Downloads {
     $seen = @{}
-    foreach ($dir in @(foreach ($r in @(Get-Roots) + @(Get-Temps)) { if ($r -and (Test-Path -LiteralPath $r)) { Get-ChildItem -LiteralPath $r -Directory } })) {
-        $man = Read-Manifest $dir.FullName
+    foreach ($dir in @(foreach ($r in @(Get-Roots) + @(Get-Temps)) { Get-ItemDirs $r })) {
+        $man = Read-Manifest $dir
         if (-not $man -or $seen["$($man.name)"]) { continue }
         $seen["$($man.name)"] = $true
         $have = 0L
         $total = 0L
         if ($man.archive) {
-            [pscustomobject]@{ Name = $man.name; Status = $man.status; Have = (Get-Length (Join-Path $dir.FullName "$($man.archive)")); Folder = $dir.FullName; Packed = $true
+            [pscustomobject]@{ Name = $man.name; Status = $man.status; Have = (Get-Length (Join-Path $dir "$($man.archive)")); Folder = $dir; Packed = $true
                 Total = [long]($man.files | Measure-Object -Property size -Sum).Sum }
             continue
         }
         foreach ($file in $man.files) {
             try { Assert-SafePath "$($file.path)" } catch { continue }
             $total += [long]$file.size
-            $dest = Join-Path $dir.FullName $file.path
+            $dest = Join-Path $dir $file.path
             if ($file.done) { $have += Get-Length $dest } else { $have += Get-Length "$dest.partial" }
         }
         # aria2 and hfdownloader keep pieces, so the number noted at the pause is the true one.
         if ($man.status -ne 'complete' -and [long]$man.downloaded -gt 0) { $have = [long]$man.downloaded }
-        [pscustomobject]@{ Name = $man.name; Status = $(if ($man.status -eq 'complete' -and (Test-InTemp $dir.FullName)) { 'moving' } else { $man.status }); Have = $have; Total = $total; Folder = $dir.FullName; Packed = $false }
+        [pscustomobject]@{ Name = $man.name; Status = $(if ($man.status -eq 'complete' -and (Test-InTemp $dir)) { 'moving' } else { $man.status }); Have = $have; Total = $total; Folder = $dir; Packed = $false }
     }
 }
 
@@ -2912,9 +2912,9 @@ function Invoke-ModelDownload($Model) {
     $folder = Get-ModelFolder $Model.Name $Model.GB $dest
     $man = Read-Manifest $folder
     if ($man -and $man.status -eq 'complete' -and (Test-InTemp $folder)) { return (Complete-Place $Model $folder) }    # it was cut off just before the move
-    if ($man -and $man.status -ne 'complete' -and $dest -and -not (Test-InTemp $folder) -and -not (Test-Same (Split-Path -Parent $folder) $dest)) {
+    if ($man -and $man.status -ne 'complete' -and $dest -and -not (Test-InTemp $folder) -and -not (Test-Same (Get-RootOf $folder) $dest)) {
         # You gave it another destination on the way.
-        $to = Join-Path $dest (Get-SafeName $Model.Name)
+        $to = Get-Home $dest $Model.Name
         Publish-Moving $true
         try { $moved = Move-Tree $folder $to $Model.Name } finally { Publish-Moving $false }
         if ($moved -ne 'ok') { return $(if ($moved -eq 'stopped') { 'paused' } else { 'failed' }) }
@@ -2964,7 +2964,7 @@ function Invoke-ModelDownload($Model) {
         $new | ForEach-Object { Write-Host ('   {0,10}  {1}' -f $(if ($_.size -gt 0) { Format-Size $_.size } else { '?' }), $_.path) }
         $free = Get-FreeBytes (Split-Path -Parent $folder)
         if ((Test-InTemp $folder) -or (Test-Same (Split-Path -Parent $folder) $script:Temp)) {
-            $final = if ($dest) { $dest } else { Split-Path -Parent (Get-NewHome $Model.Name $Model.GB) }
+            $final = if ($dest) { $dest } else { Get-RootOf (Get-NewHome $Model.Name $Model.GB) }
             $room = Get-FreeBytes $final
             if ([IO.Path]::GetPathRoot($final) -ne [IO.Path]::GetPathRoot($folder) -and $null -ne $room -and $sum -gt $room) { Write-Warning "$final has only $(Format-Size $room) free, so this cannot move there when it is complete. Right click it in the download manager to choose another destination." }
         }
@@ -4987,6 +4987,7 @@ $Shortcuts = @(
     , @('G', 'Read my graphics card, processor, memory and drives')
     , @('M', 'Verify a file against an MD5 / SHA checksum')
     , @('K', 'Archive tools: planner, drives, health, rules, trials, alerts')
+    , @('B', 'Organize my downloads into folders like the list')
     , @('N', 'Add a download by its link')
     , @('W', 'Phone remote: control the downloads from your phone')
     , @('E', 'Open or close all categories')
@@ -5039,6 +5040,8 @@ $Faq = @(
     , @('How do I plan a big archive?', 'Press Archive tools (K) and pick a ready-made setup, or set the planner yourself. Make a plan only shows a list. Tick these in the list lets you look through it first; Download the whole plan starts it. The plan never goes over the size you give it. Without a size it uses the free room on your drives.')
     , @('Where do my downloads go?', 'You choose that each time the app opens: one folder for completed downloads, and if you like another one for unfinished files. With a separate folder, a download moves to its final place when it is complete and checked. Take away the tick at Ask me every time to stop the question; Change Folder brings it back.')
     , @('Can one download go somewhere else?', 'Yes. Right click it in the download manager and choose a destination. That works while it waits, runs or is paused, and moves it if it is finished. Nothing is downloaded twice. A new folder is remembered under Drives and second copies.')
+    , @('How do I organize my downloads into folders?', 'Press Organize into folders (B). You see the plan first: Models, Software and Knowledge, and in each the sections of this list. Press Organize to do it. Folders are only moved on their own drive, so it takes seconds and needs no extra space. What is still downloading, waiting or unfinished is never moved, and neither is anything in the folder for unfinished downloads. The same goes for a folder you added files to, unless you tick the box for it. Put everything back undoes it.')
+    , @('Do my programs still find a model after organizing?', 'What you sent to LM Studio or Ollama keeps working. If you pointed another program, a shortcut or a script at a file in the download folder, give it the new place, or press Put everything back.')
     , @('How do I use several drives?', 'Under Archive tools, Drives and second copies, add a folder on each drive. A drive for downloads holds other items than the main folder. A drive for second copies holds the same ones again. When a drive is unplugged, the list still shows what is on it.')
     , @('What does a health check do?', 'It reads every file again and compares it with its checksum. Damage is repaired from repair data, then from the second copy, and if you allow it by downloading the file again. A file that is fetched again leaves the damaged one next to it with .damaged behind its name.')
     , @('Can it download by itself?', 'Only if you switch it on under Download by itself. The rules run after each list refresh while the app is open, and keep to your limits for size, month and number. What the closed-app refresh finds is handled the next time you open the app.')
@@ -5167,11 +5170,13 @@ $WorkerScript = {
     $list = @($Models | Where-Object { $JobNames -contains $_.Name })
     if (Initialize-Native) { try { [AiModelDownloader.Native]::KeepAwake($true) } catch { Write-Verbose 'Sleep setting not changed.' } }
     try {
-        if ($JobMode -eq 'item') { Reset-Pause; if (-not $list.Count -and $Shared.Extra.Model) { $list = @($Shared.Extra.Model) }; $Shared.Result = if ($list.Count) { Invoke-OneItem $list[0] } else { 'skipped' } }
+        if ($JobMode -eq 'item') { Reset-Pause; $script:OddModel = $Shared.Extra.Model; if (-not $list.Count -and $Shared.Extra.Model) { $list = @($Shared.Extra.Model) }; $Shared.Result = if ($list.Count) { Invoke-OneItem $list[0] } else { 'skipped' } }
         elseif ($JobMode -eq 'hw') { Update-Hardware }
         elseif ($JobMode -eq 'updates') { Test-Updates }
         elseif ($JobMode -eq 'copy') { Reset-Pause; foreach ($m in $list) { $null = Copy-Download $m; if ($Shared.Pause) { break } } }
         elseif ($JobMode -eq 'moveto') { Reset-Pause; foreach ($m in $list) { Move-Download $m "$($Shared.Extra.Dest)"; if ($Shared.Pause) { break } } }
+        elseif ($JobMode -eq 'organize') { Reset-Pause; Invoke-Organize $Shared.Extra.Busy ([bool]$Shared.Extra.Own); $Shared.Result = $script:TreeNote }
+        elseif ($JobMode -eq 'flatten') { Reset-Pause; Undo-Organize $Shared.Extra.Busy; $Shared.Result = $script:TreeNote }
         elseif ($JobMode -eq 'restore') { Reset-Pause; foreach ($m in $list) { Restore-Download $m; if ($Shared.Pause) { break } } }
         elseif ($JobMode -in 'health', 'healthall') { Reset-Pause; if ($JobMode -eq 'health') { Test-Health $JobNames } else { Test-Health -All }; $Shared.Result = @{ Ok = $true; Damaged = $script:Damaged.ToArray(); Again = $script:FetchAgain.ToArray() } }
         elseif ($JobMode -eq 'try') { Reset-Pause; Import-Tries; foreach ($m in $list) { Test-Model $m; if ($Shared.Pause) { break } } }
@@ -5892,6 +5897,7 @@ $WindowXaml = @'
             <TextBlock x:Name="FolderText" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Margin="0,0,0,4"/>
             <Button x:Name="FolderButton" Content="Change Folder..."/>
             <Button x:Name="OpenButton" Content="Open Folder"/>
+            <Button x:Name="TreeButton" Content="Organize into Folders... (B)" ToolTip="Sorts your downloads into Models, Software and Knowledge, with the sections of this list. You see the plan first."/>
             <ToggleButton x:Name="LogSwitch" Style="{StaticResource Switch}" Content="Status Log" IsChecked="True" Margin="0,12,0,2"/>
             <TextBlock Text="A coloured letter marks a Core pick." TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="11" Margin="0,8,0,0"/>
           </StackPanel>
@@ -6651,7 +6657,7 @@ function Update-Marks {
 }
 
 function Set-Busy([bool]$Busy) {
-    foreach ($name in 'VerifyButton', 'FolderButton', 'SpeedButton', 'SumButton', 'TrendButton', 'PackButton', 'UnpackButton', 'ProxyButton', 'ProxyTestButton', 'ProtectButton', 'RepairButton', 'ScanButton', 'FitButton', 'LinksButton', 'StatsButton', 'HwButton', 'HwEditButton', 'UpdatesButton', 'AboutButton', 'ImportLmButton', 'ImportOllamaButton') { $script:UI[$name].IsEnabled = -not $Busy }
+    foreach ($name in 'VerifyButton', 'FolderButton', 'TreeButton', 'SpeedButton', 'SumButton', 'TrendButton', 'PackButton', 'UnpackButton', 'ProxyButton', 'ProxyTestButton', 'ProtectButton', 'RepairButton', 'ScanButton', 'FitButton', 'LinksButton', 'StatsButton', 'HwButton', 'HwEditButton', 'UpdatesButton', 'AboutButton', 'ImportLmButton', 'ImportOllamaButton') { $script:UI[$name].IsEnabled = -not $Busy }
     $script:UI.StopButton.IsEnabled = $Busy
 }
 
@@ -6679,6 +6685,7 @@ function Complete-Job {
     if ($job.Mode -eq 'speed') { $script:UI.EngineBox.SelectedIndex = @($EngineNames.Keys).IndexOf($script:Downloader) }
     if ($job.Mode -in 'checksum', 'anyfile', 'listed') { Complete-Sums $job }
     if ($job.Mode -in 'copy', 'restore', 'health', 'healthall', 'try') { Update-HaveInfo; if ($script:Arc -and $script:Arc.IsVisible) { Update-Archive; $script:ArcUI.ArcStatus.Text = 'Finished. Details are in the status log.' } }
+    if ($script:TreeWin -and $script:TreeWin.IsVisible) { if ($job.Mode -in 'organize', 'flatten') { Update-Tree } else { $script:TreeUI.TreeStatus.Text = ''; Update-TreeBody } }
     if ($job.Mode -eq 'trending') { Add-TrendCards; $script:SortOn = $true; Set-Order }
     Update-Marks
 }
@@ -7010,6 +7017,7 @@ function Show-Window {
     }
 
     $script:UI.FolderButton.Add_Click({ Show-Folders })
+    $script:UI.TreeButton.Add_Click({ Show-Tree })
     $script:UI.OpenButton.Add_Click({ Invoke-Item -LiteralPath $script:Root })
     $script:UI.TokenButton.Add_Click({
             $typed = Show-InputDialog 'Paste your Hugging Face token. It is kept in memory only, never saved.' $true
@@ -7067,6 +7075,7 @@ function Show-Window {
                     'C' { Invoke-Button 'ClearButton' }
                     'M' { Invoke-Button 'SumButton' }
                     'K' { Invoke-Button 'ArchiveButton' }
+                    'B' { Invoke-Button 'TreeButton' }
                     'N' { Invoke-Button 'LinkButton' }
                     'W' { Invoke-Button 'RemoteButton' }
                     'G' { Invoke-Button 'HwButton' }
@@ -7094,7 +7103,7 @@ function Show-Window {
             try {
                 Read-LogQueue
                 if ($script:Job) {
-                    if ($script:Shared.Status -and -not $script:Shared.Pause) { $script:UI.StatusText.Text = $script:Shared.Status }
+                    if ($script:Shared.Status -and -not $script:Shared.Pause) { $script:UI.StatusText.Text = $script:Shared.Status; if ($script:Job.Mode -in 'organize', 'flatten' -and $script:TreeWin) { $script:TreeUI.TreeStatus.Text = $script:Shared.Status } }
                     $script:UI.Progress.Value = $script:Shared.Percent
                     if ($script:Job.Handle.IsCompleted) { Complete-Job }
                 }
@@ -7369,7 +7378,7 @@ function Get-WebState([long]$Since) {
         remote = [ordered]@{ on = $script:RemoteOn; state = $script:Remote.State; you = $script:Caller; name = "$($script:Phone.name)"; push = [bool]$script:Phone.sub }
         queue = $queueNow; peek = $peek; finished = @($script:Finished | Select-Object -First 12 | ForEach-Object { @{ name = $_.Name; size = $_.Size; result = $_.Result; at = $_.At.ToString('HH:mm') } })
         check = $script:LastCheck; listed = $script:LastListed
-        foldersDue = $script:FoldersDue; temp = $script:Temp; roots = @(Get-Roots)
+        tree = @{ no = $script:TreeNo; note = $script:TreeNote }; foldersDue = $script:FoldersDue; temp = $script:Temp; roots = @(Get-Roots)
         away = $script:Away; copies = @($script:Copies.Keys); keeper = $(if ($script:Keeper) { "$($script:Keeper.Shared.Status)" } else { '' })
         have = $have; log = $lines; logNext = $script:LogStart + $script:WebLog.Count
         trend = $(if ($script:Trend) { @{ date = "$($script:Trend.date)"; ollama = @($script:Trend.ollama) } } else { $null }); stats = $script:StatsDate; token = [bool]$script:Shared.Token; proxy = $script:Proxy -replace '//[^@/]+@', '//'; proxyReady = Test-ProxyReady
@@ -7410,6 +7419,7 @@ function Invoke-WebAction($In) {
         'folders' { $m = Set-Folders "$($In.done)" "$($In.temp)" ([bool]$In.ask); $script:ListVersion++; return $m }
         'foldersok' { $script:FoldersDue = $false; return '' }
         'dest' { return (Set-ItemDest "$($In.name)" "$($In.value)") }
+        { $_ -in 'organize', 'flatten' } { return (Start-Organize $op ([bool]$In.own) ([bool]$In.new)) }
         'opendest' { $f = Find-ModelFolder "$($In.name)"; if (-not $f) { throw 'Nothing is there yet.' }; Invoke-Item -LiteralPath $f; return '' }
         'archive' { return (Invoke-ArchiveAction "$($In.act)" "$($In.value)" $names) }
         'stopjob' { if ($script:Job) { $script:Shared.Pause = $true }; return '' }
@@ -7496,6 +7506,7 @@ function Invoke-WebRequestHandler($Client, [string]$Key, [int]$WebPort) {
         if ($request.Method -eq 'GET' -and $path -eq '/api/push' -and $script:Caller -eq 'phone') { Send-Json $Client @{ key = Get-VapidPublic }; return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/state') { $since = 0L; if ($query -match '^since=(\d{1,15})$') { $since = [long]$Matches[1] }; Send-Json $Client (Get-WebState $since); return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/folders') { Send-Json $Client (Get-FolderChoices); return }
+        if ($request.Method -eq 'GET' -and $path -eq '/api/organize') { Send-Json $Client (Get-TreeView); return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/archive') { Send-Json $Client (Get-ArchiveView); return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/files') { Send-Json $Client @{ downloads = @(Get-CheckFiles) }; return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/options') { Send-Json $Client (Get-OptionsView); return }
@@ -7527,6 +7538,7 @@ function Complete-JobResult($Job) {
         'trending' { Import-Trending }
         'try' { Import-Tries }
         { $_ -in 'health', 'healthall' } { if ($Job.Shared.Result) { Complete-Upkeep $Job.Shared.Result } }
+        { $_ -in 'organize', 'flatten' } { $script:TreeNo++; $script:TreeNote = "$($Job.Shared.Result)" }
         'speed' { Use-SpeedResult $Job.Shared.Result }
         'whyslow' { $script:SlowReport = @($Job.Shared.Result | ForEach-Object { $_ }) }
         'listed' { $script:LastListed = @{ name = "$($Job.Shared.Result.Name)"; note = "$($Job.Shared.Result.Note)"; rows = @($Job.Shared.Result.Rows) } }

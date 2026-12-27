@@ -119,7 +119,7 @@ function Set-Opt([string]$Key, $Value) {
 function Use-Scenario([string]$Id) {
     $s = $Scenarios | Where-Object { $_.id -eq $Id }
     if (-not $s) { return $false }
-    foreach ($k in @($OptionOf.Keys)) { if ($k -notlike 'alert*' -and $k -notin 'tryOwn', 'dmAfter', 'queueStart' -and $k -notlike 'slow*' -and $k -notlike 'net*' -and $k -notlike 'phone*') { $script:Opt.Remove($k) } }
+    foreach ($k in @($OptionOf.Keys)) { if ($k -notlike 'alert*' -and $k -notin 'tryOwn', 'dmAfter', 'queueStart' -and $k -notlike 'slow*' -and $k -notlike 'net*' -and $k -notlike 'phone*' -and $k -notlike 'tree*') { $script:Opt.Remove($k) } }
     foreach ($k in $s.set.Keys) { $null = Set-Opt $k $s.set[$k] }
     $script:Scenario = $Id
     $true
@@ -183,19 +183,18 @@ function Remove-Place([int]$Number) {
 }
 # The final folder of a new download, by the rule.
 function Get-NewHome([string]$Name, $GB, [hashtable]$Left) {    # $Left = room still expected per folder, when looking ahead
-    $safe = Get-SafeName $Name
     $roots = @(Get-Roots)
-    if ($null -eq $GB -or $roots.Count -lt 2) { return (Join-Path $script:Root $safe) }
+    if ($null -eq $GB -or $roots.Count -lt 2) { return (Get-Home $script:Root $Name) }
     $need = [long](([double]("$GB" -replace '^-$', '1') + (Get-Opt 'placeKeep')) * 1e9)
     $free = @{}; foreach ($r in $roots) { $free[$r] = if ($Left) { [long]$Left[$r] } else { [long](Get-FreeBytes $r) } }
     $order = switch (Get-Opt 'placeRule') {
-        'main' { return (Join-Path $script:Root $safe) }
+        'main' { return (Get-Home $script:Root $Name) }
         'free' { @($roots | Sort-Object { -$free[$_] }) }
         'big' { if ("$GB" -ne '-' -and [double]$GB -gt 20) { @($roots | Select-Object -Skip 1) + $script:Root } else { $roots } }
         default { $roots }
     }
-    foreach ($r in $order) { if ($free[$r] -ge $need) { return (Join-Path $r $safe) } }
-    Join-Path $script:Root $safe
+    foreach ($r in $order) { if ($free[$r] -ge $need) { return (Get-Home $r $Name) } }
+    Get-Home $script:Root $Name
 }
 # Will it fit? Every waiting download, and then what is ticked, is given to the drive it would really go to: its own destination,
 # the folder it is in already, or what the rule for several drives says. Counted is what still has to be fetched.
@@ -225,14 +224,14 @@ function Get-Room($Ticked) {
         if ($slot -and $slot.Shared.Total -gt 0) { $total = [long]$slot.Shared.Total; $got = [math]::Max($got, [long]$slot.Shared.Done) }
         if (-not $total -and "$gb" -ne '-') { $total = [long]([double]$gb * 1e9) }
         $left = [math]::Max(0L, $total - $got)
-        $at = if ($have) { Split-Path -Parent $have.Folder } else { '' }
+        $at = if ($have) { Get-RootOf $have.Folder } else { '' }
         $inTemp = if ($at) { Test-InTemp $have.Folder } else { [bool]$temp }
         if ($dest) { $to = $dest }
         elseif ($at -and -not $inTemp) { $to = $at }
         elseif ($roots.Count -lt 2) { $to = $script:Root }
         else {
             $room = @{}; foreach ($r in $roots) { $d = & $drive $r; $room[$r] = if ($null -eq $d.free) { 0L } else { $d.free - $d.queue - $d.ticked } }
-            $to = Split-Path -Parent (Get-NewHome $name $gb $room)
+            $to = Get-RootOf (Get-NewHome $name $gb $room)
         }
         $d = & $drive $to
         if (-not $total) { $d.unknown++; return }
@@ -274,8 +273,8 @@ function Update-Catalog {
     foreach ($p in $script:Places) {
         if ($p.online) {
             $items = [ordered]@{}
-            foreach ($dir in Get-ChildItem -LiteralPath $p.path -Directory -ErrorAction SilentlyContinue) {
-                $man = Read-Manifest $dir.FullName
+            foreach ($dir in Get-ItemDirs $p.path) {
+                $man = Read-Manifest $dir
                 if ($man -and $man.status -eq 'complete') { $items["$($man.name)"] = [long]($man.files | Measure-Object size -Sum).Sum }
             }
             $was = $script:Catalog[$p.id]
@@ -453,14 +452,14 @@ function Test-Health([string[]]$Names, [switch]$All, [double]$MaxGB = 0) {
     $places = @(foreach ($r in Get-Roots) { @{ path = $r; id = 'main'; copy = $false } }) + @(if (Get-Opt 'healthCopies') { foreach ($p in $script:Places) { if ($p.role -eq 'copy' -and $p.online) { @{ path = $p.path; id = $p.id; copy = $true } } } })
     $days = [int](Get-Opt 'healthDays')
     $jobs = @(foreach ($p in $places) {
-            foreach ($dir in Get-ChildItem -LiteralPath $p.path -Directory -ErrorAction SilentlyContinue) {
-                $man = Read-Manifest $dir.FullName
+            foreach ($dir in Get-ItemDirs $p.path) {
+                $man = Read-Manifest $dir
                 if (-not $man -or $man.status -ne 'complete') { continue }
                 if ($Names -and $Names -notcontains "$($man.name)") { continue }
                 $key = "$($p.id)|$($man.name)"
                 $last = "$($data[$key].at)"
                 if (-not $Names -and -not $All) { if (-not $days) { continue }; $since = if ($last) { $last } else { "$($man.updated)" }; $when = [datetime]::MinValue; if ([datetime]::TryParse($since, [cultureinfo]::InvariantCulture, 'None', [ref]$when) -and $when -gt (Get-Date).AddDays(-$days)) { continue } }
-                [pscustomobject]@{ Key = $key; Name = "$($man.name)"; Folder = $dir.FullName; GB = [double]($man.files | Measure-Object size -Sum).Sum / 1e9; Last = $last; Copy = $p.copy }
+                [pscustomobject]@{ Key = $key; Name = "$($man.name)"; Folder = $dir; GB = [double]($man.files | Measure-Object size -Sum).Sum / 1e9; Last = $last; Copy = $p.copy }
             }
         }) | Sort-Object Last
     $good = 0; $n = 0
@@ -468,7 +467,7 @@ function Test-Health([string[]]$Names, [switch]$All, [double]$MaxGB = 0) {
         $n++
         if (Test-Pause) { Write-Host 'Stopped.'; break }
         if (-not $Names -and -not $All -and $spent -ge $limit) { break }
-        $others = @(foreach ($p in $places) { $o = Join-Path $p.path (Get-SafeName $j.Name); if ($o -ne $j.Folder -and [IO.Directory]::Exists($o)) { $o } }) + @(foreach ($p in $script:Places) { if ($p.role -eq 'copy' -and $p.online) { $o = Join-Path $p.path (Get-SafeName $j.Name); if ($o -ne $j.Folder -and [IO.Directory]::Exists($o)) { $o } } }) | Select-Object -Unique
+        $others = @(foreach ($p in $places) { $o = Find-InRoot $p.path $j.Name; if ($o -and $o -ne $j.Folder) { $o } }) + @(foreach ($p in $script:Places) { if ($p.role -eq 'copy' -and $p.online) { $o = Find-InRoot $p.path $j.Name; if ($o -and $o -ne $j.Folder) { $o } } }) | Select-Object -Unique
         $lock = Lock-Folder $j.Folder
         if (-not $lock) { continue }
         try {

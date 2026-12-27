@@ -1231,3 +1231,120 @@ Describe 'adding a download by its link' {
         $script:AskChoices.t | Should -Be 'app-2.zip', 'Source code (zip)'
     }
 }
+
+Describe 'the folder tree' {
+    BeforeAll {
+        $ConfigPath = Join-Path ([IO.Path]::GetTempPath()) "tree-$([guid]::NewGuid().ToString('N')).json"
+        Mock Test-Pause { $false }
+        $put = {
+            param($at, $name, $status = 'complete', $source = '', $file = 'a.txt')
+            $d = Join-Path $at (Get-SafeName $name); $null = [IO.Directory]::CreateDirectory((Split-Path -Parent (Join-Path $d $file)))
+            [IO.File]::WriteAllText((Join-Path $d $file), 'hello')
+            Save-Manifest $d ([pscustomobject]@{ name = $name; source = $source; status = $status; updated = ''; downloaded = 0; files = @([pscustomobject]@{ path = $file; size = 5; done = $true; sha256 = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824' }) })
+            $d
+        }
+        $here = { param($name) $f = Find-ModelFolder $name; if ($f) { ([IO.Path]::GetRelativePath($script:Root, $f)) -replace '\\', '/' } }
+    }
+    BeforeEach {
+        $base = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+        $script:Root = Join-Path $base 'main'; $null = [IO.Directory]::CreateDirectory($script:Root)
+        $script:Temp = ''; $script:OldTemps = @(); $script:Places = @(); $script:Opt = @{}; $script:Items.Clear(); $script:Slots = @{}; $script:Job = $null; $script:OddModel = $null
+        [IO.File]::Delete($ConfigPath)
+    }
+    AfterAll { $script:Opt = @{}; $script:Places = @(); $script:Items.Clear(); $script:Slots = @{}; [IO.File]::Delete($ConfigPath) }
+
+    It 'gives every entry of the list a place that is safe as a folder name' {
+        foreach ($m in $Models) { $p = Get-TreePlace $m.Name; $p.Top | Should -BeIn 'Models', 'Software', 'Knowledge'; $p.Section | Should -Match '^[A-Za-z0-9][A-Za-z0-9._-]*$'; $p.Section | Should -Not -Be 'Other' }
+    }
+    It 'keeps every section of the list apart' { @($Models | ForEach-Object { $p = Get-TreePlace $_.Name; "$($p.Top)/$($p.Section)" } | Sort-Object -Unique).Count | Should -Be @($Models.Category | Select-Object -Unique).Count }
+    It 'only guesses sections that are in the list' { foreach ($s in $TreeWords.Keys) { $Models.Category | Should -Contain $s } }
+    It 'puts <Name> into <Where>' -ForEach @(
+        @{ Name = 'Godot'; Source = ''; Where = 'Software/Core_runners_and_tools' }, @{ Name = 'Coast Pilot 1'; Source = ''; Where = 'Knowledge/Nautical_charts_and_Coast_Pilot' }, @{ Name = 'Gemma 4 E4B Heretic Q4'; Source = ''; Where = 'Models/Abliterated' }
+        @{ Name = 'huihui-ai_Qwen3-14B-abliterated Q4_K_M'; Source = 'x/y'; Where = 'Models/Abliterated' }, @{ Name = 'OmniParser'; Source = 'microsoft/OmniParser'; Where = 'Models/Vision_and_video' }, @{ Name = 'Pack-of-Pups'; Source = 'x/Pack-of-Pups'; Where = 'Models/Other' }
+        @{ Name = 'Some-9B-Instruct Q4'; Source = 'x/some'; Where = 'Models/Chat_writing_reasoning_code' }, @{ Name = 'my tool'; Source = 'gh:a/b'; Where = 'Software/Other' }, @{ Name = 'my data'; Source = 'data:a/b'; Where = 'Knowledge/Training_datasets' }
+    ) { $p = Get-TreePlace $Name $Source; "$($p.Top)/$($p.Section)" | Should -Be $Where }
+    It 'moves everything into the tree, still finds it, and puts it back' {
+        foreach ($n in 'Godot', 'Coast Pilot 1', 'OmniParser') { $null = & $put $script:Root $n }
+        Invoke-Organize @() $false
+        & $here 'Godot' | Should -Be 'Software/Core_runners_and_tools/Godot'; & $here 'Coast Pilot 1' | Should -Be 'Knowledge/Nautical_charts_and_Coast_Pilot/Coast_Pilot_1'
+        @(Get-Downloads | Where-Object { $_.Status -eq 'complete' -and $_.Have -eq 5 }).Name | Sort-Object | Should -Be @('Coast Pilot 1', 'Godot', 'OmniParser')
+        [IO.File]::ReadAllText((Join-Path (Find-ModelFolder 'Godot') 'a.txt')) | Should -Be 'hello'
+        (Get-TreeView).count | Should -Be 0; (Get-TreeView).sorted | Should -Be 3
+        Undo-Organize @()
+        & $here 'Godot' | Should -Be 'Godot'; @([IO.Directory]::GetDirectories($script:Root)).Count | Should -Be 3
+    }
+    It 'leaves alone what is unfinished, queued, busy, in the way or changed by you' {
+        $null = & $put $script:Root 'Godot' 'paused'; $null = & $put $script:Root 'Ghidra'; $b = & $put $script:Root 'Blender'; $w = & $put $script:Root 'KoboldCpp'; $o = & $put $script:Root 'ComfyUI'
+        $null = [IO.Directory]::CreateDirectory((Join-Path $o 'ComfyUI_windows_portable')); $p = Get-TreePlace 'KoboldCpp'; $null = [IO.Directory]::CreateDirectory((Join-Path $script:Root "$($p.Top)/$($p.Section)/KoboldCpp"))
+        $lock = Lock-Folder $b
+        try { Invoke-Organize @('Ghidra') $false } finally { $lock.Dispose() }
+        foreach ($n in 'Godot', 'Ghidra', 'Blender', 'KoboldCpp', 'ComfyUI') { & $here $n | Should -Be $n }
+        $script:TreeNote | Should -Match 'Organized 0 downloads .* 5 stayed'
+        Invoke-Organize @() $true; & $here 'ComfyUI' | Should -Be 'Software/Core_runners_and_tools/ComfyUI'; [IO.Directory]::Exists((Join-Path (Find-ModelFolder 'ComfyUI') 'ComfyUI_windows_portable')) | Should -BeTrue
+    }
+    It 'never moves what is unfinished or in the temporary folder, in either direction' {
+        $wait = & $put (Join-Path $script:Root 'Software/Core_runners_and_tools') 'Godot' 'paused'; $part = & $put $script:Root 'Ghidra'; [IO.File]::WriteAllText((Join-Path $part 'a.txt.partial'), 'x'); $pm = Read-Manifest $part; $pm.files[0].done = $false; Save-Manifest $part $pm
+        $hfd = & $put $script:Root 'Blender'; $null = [IO.Directory]::CreateDirectory((Join-Path $hfd '.hfd'))
+        foreach ($t in (Join-Path $base 'wait'), (Join-Path $script:Root 'wait'), (Join-Path $script:Root 'Models'), (Join-Path $script:Root 'Models/wait')) {
+            $script:Temp = $t; $done = & $put $t 'OmniParser'; $half = & $put $t 'KoboldCpp' 'downloading'
+            Invoke-Organize @() $true; Undo-Organize @()
+            foreach ($d in $wait, $part, $hfd, $done, $half) { [IO.File]::Exists((Join-Path $d $ManifestName)) | Should -BeTrue -Because "$d with $t" }
+            Move-Place $done (Join-Path $script:Root 'x') | Should -Be 'temp'; Move-Place $wait (Join-Path $script:Root 'x') | Should -Be 'unfinished'
+            [IO.Directory]::Delete($done, $true); [IO.Directory]::Delete($half, $true)
+        }
+        $script:Temp = Join-Path $base 'new'; $script:OldTemps = @(Join-Path $base 'wait'); $old = & $put (Join-Path $base 'wait') 'OmniParser'; Move-Place $old (Join-Path $script:Root 'x') | Should -Be 'temp'
+    }
+    It 'does not take its own papers and leftovers for files of yours' {
+        $d = & $put $script:Root 'Godot' 'complete' '' 'sub/a.bin'; $null = [IO.Directory]::CreateDirectory((Join-Path $d '_about')); foreach ($n in '_repair.par2', '_repair.vol0+1.par2', 'x.zim.old') { [IO.File]::WriteAllText((Join-Path $d $n), 'x') }
+        Test-OwnFiles $d (Read-Manifest $d) | Should -BeFalse; [IO.File]::WriteAllText((Join-Path $d 'mine.txt'), 'x'); Test-OwnFiles $d (Read-Manifest $d) | Should -BeTrue
+    }
+    It 'stops when asked and loses nothing' {
+        foreach ($n in 'Godot', 'Ghidra', 'Blender') { $null = & $put $script:Root $n }
+        $script:Asked = 0; Mock Test-Pause { $script:Asked++; $script:Asked -gt 1 }
+        Invoke-Organize @() $false
+        @(Get-Downloads).Count | Should -Be 3; @((Get-TreeView).sorted, (Get-TreeView).count) | Should -Be @(1, 2)
+    }
+    It 'keeps every drive to itself' {
+        $two = Join-Path $base 'two'; $null = Add-Place $two 'more'; $copies = Join-Path $base 'copies'; $null = Add-Place $copies 'copy'
+        $null = & $put $script:Root 'Godot'; $null = & $put $two 'Ghidra'; $c = & $put $copies 'Godot'
+        Invoke-Organize @() $false
+        Test-Within (Find-ModelFolder 'Ghidra') $two | Should -BeTrue; Get-RootOf (Find-ModelFolder 'Ghidra') | Should -Be $two; [IO.Directory]::Exists($c) | Should -BeTrue
+        Update-HaveInfo; $script:HaveInfo['Ghidra'].Status | Should -Be 'complete'; $script:Copies['Godot'] | Should -HaveCount 1
+    }
+    It 'leaves folders of your own with those names alone' {
+        $mine = Join-Path $script:Root 'Models/my stuff/deep'; $null = [IO.Directory]::CreateDirectory($mine); $null = & $put $script:Root 'Godot'
+        Invoke-Organize @() $false; Undo-Organize @(); [IO.Directory]::Exists($mine) | Should -BeTrue; @(Get-Downloads).Count | Should -Be 1
+    }
+    It 'sends new downloads into the tree only while that is switched on' {
+        $m = Get-ByName 'Godot'
+        Get-ModelFolder 'Godot' 1 | Should -Be (Join-Path $script:Root 'Godot')
+        $null = Set-Opt 'treeNew' $true; Save-Config
+        $want = Join-Path $script:Root 'Software/Core_runners_and_tools/Godot'
+        Get-ModelFolder 'Godot' 1 | Should -Be $want; Get-NewHome 'Godot' 1 | Should -Be $want; Get-RootOf $want | Should -Be $script:Root
+        $script:Temp = Join-Path $base 'wait'; $d = & $put $script:Temp 'Godot'; Complete-Place $m $d | Should -Be 'ok'; & $here 'Godot' | Should -Be 'Software/Core_runners_and_tools/Godot'
+    }
+    It 'sorts a download that was already running when the tree was made' {
+        $d = & $put $script:Root 'Godot'; $null = Set-Opt 'treeNew' $true; Save-Config; $script:Opt = @{}
+        Complete-Place (Get-ByName 'Godot') $d | Should -Be 'ok'; & $here 'Godot' | Should -Be 'Software/Core_runners_and_tools/Godot'
+    }
+    It 'goes on with an unfinished download where it is, also inside the tree' {
+        $null = Set-Opt 'treeNew' $true; $d = & $put (Join-Path $script:Root 'Software/Core_runners_and_tools') 'Godot' 'paused'; $null = Set-Opt 'treeNew' $false
+        Get-ModelFolder 'Godot' 1 $script:Root | Should -Be $d; Test-Same (Get-RootOf $d) $script:Root | Should -BeTrue; Test-Holds $script:Root | Should -BeTrue
+        $null = Add-QueueItem 'Godot' 'paused'; Set-ItemDest 'Godot' $script:Root | Should -Be "Goes to $($script:Root)."
+    }
+    It 'checks the health of what is in the tree' {
+        $null = & $put $script:Root 'Godot'; Invoke-Organize @() $false; $HealthPath = Join-Path $base 'health.json'
+        Mock Read-Health { @{} }; Mock Save-Health { $script:Saved = $Data }; Test-Health @('Godot'); $script:Saved['main|Godot'].state | Should -Be 'good'
+    }
+    It 'switches the option with the buttons, and refuses while something else runs' {
+        Mock Start-AnyJob { }; $null = Start-Organize 'organize' $false $true; Get-Opt 'treeNew' | Should -BeTrue; (Read-Config).Opt.treeNew | Should -BeTrue
+        $null = Use-Scenario 'hand'; Get-Opt 'treeNew' | Should -BeTrue
+        $null = Start-Organize 'flatten' $false $true; Get-Opt 'treeNew' | Should -BeFalse
+        $script:Job = @{ Mode = 'x' }; { Start-Organize 'organize' $false $true } | Should -Throw; $script:Job = $null
+    }
+    It 'has every part of the window that the code asks for' {
+        foreach ($pair in @($TreeXaml, 'treewin'), @($OptionsXaml, 'optwin')) { $x = [xml]$pair[0]; $x.DocumentElement.LocalName | Should -Be 'Window' }
+        foreach ($n in 'TreeHead', 'TreeUndo', 'TreeClose', 'TreeGo', 'TreeStatus', 'TreeNewBox', 'TreeOwnBox', 'TreeOwnText', 'TreeBody') { $TreeXaml | Should -Match "x:Name=`"$n`"" }
+        foreach ($n in 'FolderItems', 'TreeOptButton') { $OptionsXaml | Should -Match "x:Name=`"$n`"" }
+    }
+}

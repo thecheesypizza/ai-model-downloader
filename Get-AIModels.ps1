@@ -1827,26 +1827,26 @@ function Save-Manifest([string]$Folder, $Manifest) {
 
 function Get-Downloads {
     $seen = @{}
-    foreach ($dir in @(foreach ($r in @(Get-Roots) + @(Get-Temps)) { if ($r -and (Test-Path -LiteralPath $r)) { Get-ChildItem -LiteralPath $r -Directory } })) {
-        $man = Read-Manifest $dir.FullName
+    foreach ($dir in @(foreach ($r in @(Get-Roots) + @(Get-Temps)) { Get-ItemDirs $r })) {
+        $man = Read-Manifest $dir
         if (-not $man -or $seen["$($man.name)"]) { continue }
         $seen["$($man.name)"] = $true
         $have = 0L
         $total = 0L
         if ($man.archive) {
-            [pscustomobject]@{ Name = $man.name; Status = $man.status; Have = (Get-Length (Join-Path $dir.FullName "$($man.archive)")); Folder = $dir.FullName; Packed = $true
+            [pscustomobject]@{ Name = $man.name; Status = $man.status; Have = (Get-Length (Join-Path $dir "$($man.archive)")); Folder = $dir; Packed = $true
                 Total = [long]($man.files | Measure-Object -Property size -Sum).Sum }
             continue
         }
         foreach ($file in $man.files) {
             try { Assert-SafePath "$($file.path)" } catch { continue }
             $total += [long]$file.size
-            $dest = Join-Path $dir.FullName $file.path
+            $dest = Join-Path $dir $file.path
             if ($file.done) { $have += Get-Length $dest } else { $have += Get-Length "$dest.partial" }
         }
         # aria2 and hfdownloader keep pieces, so the number noted at the pause is the true one.
         if ($man.status -ne 'complete' -and [long]$man.downloaded -gt 0) { $have = [long]$man.downloaded }
-        [pscustomobject]@{ Name = $man.name; Status = $(if ($man.status -eq 'complete' -and (Test-InTemp $dir.FullName)) { 'moving' } else { $man.status }); Have = $have; Total = $total; Folder = $dir.FullName; Packed = $false }
+        [pscustomobject]@{ Name = $man.name; Status = $(if ($man.status -eq 'complete' -and (Test-InTemp $dir)) { 'moving' } else { $man.status }); Have = $have; Total = $total; Folder = $dir; Packed = $false }
     }
 }
 
@@ -2912,9 +2912,9 @@ function Invoke-ModelDownload($Model) {
     $folder = Get-ModelFolder $Model.Name $Model.GB $dest
     $man = Read-Manifest $folder
     if ($man -and $man.status -eq 'complete' -and (Test-InTemp $folder)) { return (Complete-Place $Model $folder) }    # it was cut off just before the move
-    if ($man -and $man.status -ne 'complete' -and $dest -and -not (Test-InTemp $folder) -and -not (Test-Same (Split-Path -Parent $folder) $dest)) {
+    if ($man -and $man.status -ne 'complete' -and $dest -and -not (Test-InTemp $folder) -and -not (Test-Same (Get-RootOf $folder) $dest)) {
         # You gave it another destination on the way.
-        $to = Join-Path $dest (Get-SafeName $Model.Name)
+        $to = Get-Home $dest $Model.Name
         Publish-Moving $true
         try { $moved = Move-Tree $folder $to $Model.Name } finally { Publish-Moving $false }
         if ($moved -ne 'ok') { return $(if ($moved -eq 'stopped') { 'paused' } else { 'failed' }) }
@@ -2964,7 +2964,7 @@ function Invoke-ModelDownload($Model) {
         $new | ForEach-Object { Write-Host ('   {0,10}  {1}' -f $(if ($_.size -gt 0) { Format-Size $_.size } else { '?' }), $_.path) }
         $free = Get-FreeBytes (Split-Path -Parent $folder)
         if ((Test-InTemp $folder) -or (Test-Same (Split-Path -Parent $folder) $script:Temp)) {
-            $final = if ($dest) { $dest } else { Split-Path -Parent (Get-NewHome $Model.Name $Model.GB) }
+            $final = if ($dest) { $dest } else { Get-RootOf (Get-NewHome $Model.Name $Model.GB) }
             $room = Get-FreeBytes $final
             if ([IO.Path]::GetPathRoot($final) -ne [IO.Path]::GetPathRoot($folder) -and $null -ne $room -and $sum -gt $room) { Write-Warning "$final has only $(Format-Size $room) free, so this cannot move there when it is complete. Right click it in the download manager to choose another destination." }
         }
@@ -4987,6 +4987,7 @@ $Shortcuts = @(
     , @('G', 'Read my graphics card, processor, memory and drives')
     , @('M', 'Verify a file against an MD5 / SHA checksum')
     , @('K', 'Archive tools: planner, drives, health, rules, trials, alerts')
+    , @('B', 'Organize my downloads into folders like the list')
     , @('N', 'Add a download by its link')
     , @('W', 'Phone remote: control the downloads from your phone')
     , @('E', 'Open or close all categories')
@@ -5039,6 +5040,8 @@ $Faq = @(
     , @('How do I plan a big archive?', 'Press Archive tools (K) and pick a ready-made setup, or set the planner yourself. Make a plan only shows a list. Tick these in the list lets you look through it first; Download the whole plan starts it. The plan never goes over the size you give it. Without a size it uses the free room on your drives.')
     , @('Where do my downloads go?', 'You choose that each time the app opens: one folder for completed downloads, and if you like another one for unfinished files. With a separate folder, a download moves to its final place when it is complete and checked. Take away the tick at Ask me every time to stop the question; Change Folder brings it back.')
     , @('Can one download go somewhere else?', 'Yes. Right click it in the download manager and choose a destination. That works while it waits, runs or is paused, and moves it if it is finished. Nothing is downloaded twice. A new folder is remembered under Drives and second copies.')
+    , @('How do I organize my downloads into folders?', 'Press Organize into folders (B). You see the plan first: Models, Software and Knowledge, and in each the sections of this list. Press Organize to do it. Folders are only moved on their own drive, so it takes seconds and needs no extra space. What is still downloading, waiting or unfinished is never moved, and neither is anything in the folder for unfinished downloads. The same goes for a folder you added files to, unless you tick the box for it. Put everything back undoes it.')
+    , @('Do my programs still find a model after organizing?', 'What you sent to LM Studio or Ollama keeps working. If you pointed another program, a shortcut or a script at a file in the download folder, give it the new place, or press Put everything back.')
     , @('How do I use several drives?', 'Under Archive tools, Drives and second copies, add a folder on each drive. A drive for downloads holds other items than the main folder. A drive for second copies holds the same ones again. When a drive is unplugged, the list still shows what is on it.')
     , @('What does a health check do?', 'It reads every file again and compares it with its checksum. Damage is repaired from repair data, then from the second copy, and if you allow it by downloading the file again. A file that is fetched again leaves the damaged one next to it with .damaged behind its name.')
     , @('Can it download by itself?', 'Only if you switch it on under Download by itself. The rules run after each list refresh while the app is open, and keep to your limits for size, month and number. What the closed-app refresh finds is handled the next time you open the app.')
@@ -5172,7 +5175,7 @@ function Set-Opt([string]$Key, $Value) {
 function Use-Scenario([string]$Id) {
     $s = $Scenarios | Where-Object { $_.id -eq $Id }
     if (-not $s) { return $false }
-    foreach ($k in @($OptionOf.Keys)) { if ($k -notlike 'alert*' -and $k -notin 'tryOwn', 'dmAfter', 'queueStart' -and $k -notlike 'slow*' -and $k -notlike 'net*' -and $k -notlike 'phone*') { $script:Opt.Remove($k) } }
+    foreach ($k in @($OptionOf.Keys)) { if ($k -notlike 'alert*' -and $k -notin 'tryOwn', 'dmAfter', 'queueStart' -and $k -notlike 'slow*' -and $k -notlike 'net*' -and $k -notlike 'phone*' -and $k -notlike 'tree*') { $script:Opt.Remove($k) } }
     foreach ($k in $s.set.Keys) { $null = Set-Opt $k $s.set[$k] }
     $script:Scenario = $Id
     $true
@@ -5236,19 +5239,18 @@ function Remove-Place([int]$Number) {
 }
 # The final folder of a new download, by the rule.
 function Get-NewHome([string]$Name, $GB, [hashtable]$Left) {    # $Left = room still expected per folder, when looking ahead
-    $safe = Get-SafeName $Name
     $roots = @(Get-Roots)
-    if ($null -eq $GB -or $roots.Count -lt 2) { return (Join-Path $script:Root $safe) }
+    if ($null -eq $GB -or $roots.Count -lt 2) { return (Get-Home $script:Root $Name) }
     $need = [long](([double]("$GB" -replace '^-$', '1') + (Get-Opt 'placeKeep')) * 1e9)
     $free = @{}; foreach ($r in $roots) { $free[$r] = if ($Left) { [long]$Left[$r] } else { [long](Get-FreeBytes $r) } }
     $order = switch (Get-Opt 'placeRule') {
-        'main' { return (Join-Path $script:Root $safe) }
+        'main' { return (Get-Home $script:Root $Name) }
         'free' { @($roots | Sort-Object { -$free[$_] }) }
         'big' { if ("$GB" -ne '-' -and [double]$GB -gt 20) { @($roots | Select-Object -Skip 1) + $script:Root } else { $roots } }
         default { $roots }
     }
-    foreach ($r in $order) { if ($free[$r] -ge $need) { return (Join-Path $r $safe) } }
-    Join-Path $script:Root $safe
+    foreach ($r in $order) { if ($free[$r] -ge $need) { return (Get-Home $r $Name) } }
+    Get-Home $script:Root $Name
 }
 # Will it fit? Every waiting download, and then what is ticked, is given to the drive it would really go to: its own destination,
 # the folder it is in already, or what the rule for several drives says. Counted is what still has to be fetched.
@@ -5278,14 +5280,14 @@ function Get-Room($Ticked) {
         if ($slot -and $slot.Shared.Total -gt 0) { $total = [long]$slot.Shared.Total; $got = [math]::Max($got, [long]$slot.Shared.Done) }
         if (-not $total -and "$gb" -ne '-') { $total = [long]([double]$gb * 1e9) }
         $left = [math]::Max(0L, $total - $got)
-        $at = if ($have) { Split-Path -Parent $have.Folder } else { '' }
+        $at = if ($have) { Get-RootOf $have.Folder } else { '' }
         $inTemp = if ($at) { Test-InTemp $have.Folder } else { [bool]$temp }
         if ($dest) { $to = $dest }
         elseif ($at -and -not $inTemp) { $to = $at }
         elseif ($roots.Count -lt 2) { $to = $script:Root }
         else {
             $room = @{}; foreach ($r in $roots) { $d = & $drive $r; $room[$r] = if ($null -eq $d.free) { 0L } else { $d.free - $d.queue - $d.ticked } }
-            $to = Split-Path -Parent (Get-NewHome $name $gb $room)
+            $to = Get-RootOf (Get-NewHome $name $gb $room)
         }
         $d = & $drive $to
         if (-not $total) { $d.unknown++; return }
@@ -5327,8 +5329,8 @@ function Update-Catalog {
     foreach ($p in $script:Places) {
         if ($p.online) {
             $items = [ordered]@{}
-            foreach ($dir in Get-ChildItem -LiteralPath $p.path -Directory -ErrorAction SilentlyContinue) {
-                $man = Read-Manifest $dir.FullName
+            foreach ($dir in Get-ItemDirs $p.path) {
+                $man = Read-Manifest $dir
                 if ($man -and $man.status -eq 'complete') { $items["$($man.name)"] = [long]($man.files | Measure-Object size -Sum).Sum }
             }
             $was = $script:Catalog[$p.id]
@@ -5506,14 +5508,14 @@ function Test-Health([string[]]$Names, [switch]$All, [double]$MaxGB = 0) {
     $places = @(foreach ($r in Get-Roots) { @{ path = $r; id = 'main'; copy = $false } }) + @(if (Get-Opt 'healthCopies') { foreach ($p in $script:Places) { if ($p.role -eq 'copy' -and $p.online) { @{ path = $p.path; id = $p.id; copy = $true } } } })
     $days = [int](Get-Opt 'healthDays')
     $jobs = @(foreach ($p in $places) {
-            foreach ($dir in Get-ChildItem -LiteralPath $p.path -Directory -ErrorAction SilentlyContinue) {
-                $man = Read-Manifest $dir.FullName
+            foreach ($dir in Get-ItemDirs $p.path) {
+                $man = Read-Manifest $dir
                 if (-not $man -or $man.status -ne 'complete') { continue }
                 if ($Names -and $Names -notcontains "$($man.name)") { continue }
                 $key = "$($p.id)|$($man.name)"
                 $last = "$($data[$key].at)"
                 if (-not $Names -and -not $All) { if (-not $days) { continue }; $since = if ($last) { $last } else { "$($man.updated)" }; $when = [datetime]::MinValue; if ([datetime]::TryParse($since, [cultureinfo]::InvariantCulture, 'None', [ref]$when) -and $when -gt (Get-Date).AddDays(-$days)) { continue } }
-                [pscustomobject]@{ Key = $key; Name = "$($man.name)"; Folder = $dir.FullName; GB = [double]($man.files | Measure-Object size -Sum).Sum / 1e9; Last = $last; Copy = $p.copy }
+                [pscustomobject]@{ Key = $key; Name = "$($man.name)"; Folder = $dir; GB = [double]($man.files | Measure-Object size -Sum).Sum / 1e9; Last = $last; Copy = $p.copy }
             }
         }) | Sort-Object Last
     $good = 0; $n = 0
@@ -5521,7 +5523,7 @@ function Test-Health([string[]]$Names, [switch]$All, [double]$MaxGB = 0) {
         $n++
         if (Test-Pause) { Write-Host 'Stopped.'; break }
         if (-not $Names -and -not $All -and $spent -ge $limit) { break }
-        $others = @(foreach ($p in $places) { $o = Join-Path $p.path (Get-SafeName $j.Name); if ($o -ne $j.Folder -and [IO.Directory]::Exists($o)) { $o } }) + @(foreach ($p in $script:Places) { if ($p.role -eq 'copy' -and $p.online) { $o = Join-Path $p.path (Get-SafeName $j.Name); if ($o -ne $j.Folder -and [IO.Directory]::Exists($o)) { $o } } }) | Select-Object -Unique
+        $others = @(foreach ($p in $places) { $o = Find-InRoot $p.path $j.Name; if ($o -and $o -ne $j.Folder) { $o } }) + @(foreach ($p in $script:Places) { if ($p.role -eq 'copy' -and $p.online) { $o = Find-InRoot $p.path $j.Name; if ($o -and $o -ne $j.Folder) { $o } } }) | Select-Object -Unique
         $lock = Lock-Folder $j.Folder
         if (-not $lock) { continue }
         try {
@@ -5996,6 +5998,9 @@ $PanelSpec = @(
             @{ k = 'dmAfter'; t = 'choice'; label = 'After pressing Download'; def = 'auto'; of = [ordered]@{ auto = 'Show the download manager, unless its own window is open'; always = 'Always show the download manager'; never = 'Stay where I am' } }
             @{ k = 'queueStart'; t = 'choice'; label = 'The queue when the app opens again'; def = 'go'; of = [ordered]@{ go = 'Carries on by itself, if it was running when you closed the app'; hold = 'Is there, but waits until I press Start all' } }
             @{ k = 'slowDrive'; t = 'choice'; label = 'On hard disks and other slow drives'; def = 'curl'; of = [ordered]@{ curl = 'Use curl: writes from front to back, which such a drive does best'; aria2 = 'Use aria2: 16 connections, which makes the drive jump around'; same = 'Use the engine chosen above, also when it has to join pieces' } }
+        ) }
+    @{ id = 'folders'; items = @(
+            @{ k = 'treeNew'; t = 'bool'; label = 'Put new downloads into the folder tree (Models, Software, Knowledge, then the section)'; def = $false }
         ) }
     @{ id = 'phone'; items = @(
             @{ k = 'phoneWait'; t = 'choice'; label = 'When a download has a question and my phone gets notifications, wait this long before the next one starts'; def = '10'; of = [ordered]@{ '2' = '2 minutes'; '10' = '10 minutes'; '30' = '30 minutes'; '120' = '2 hours' } }
@@ -6639,10 +6644,9 @@ function Test-Writable([string]$Path) {
 }
 function Get-Temps { foreach ($t in @($script:Temp) + @($script:OldTemps)) { if ($t -and [IO.Directory]::Exists($t)) { $t } } }
 function Test-InTemp([string]$Folder) { foreach ($t in Get-Temps) { if (Test-Same (Split-Path -Parent $Folder) $t) { return $true } }; $false }
-function Test-Holds([string]$Path) { if (-not $Path -or -not [IO.Directory]::Exists($Path)) { return $false }; foreach ($d in [IO.Directory]::EnumerateDirectories($Path)) { if ([IO.File]::Exists((Join-Path $d $ManifestName))) { return $true } }; $false }
+function Test-Holds([string]$Path) { if (-not $Path -or -not [IO.Directory]::Exists($Path)) { return $false }; [bool]@(Get-ItemDirs $Path | Select-Object -First 1).Count }
 function Find-ModelFolder([string]$Name) {
-    $safe = Get-SafeName $Name
-    foreach ($r in @(Get-Roots) + @(Get-Temps)) { if ($r -and [IO.File]::Exists((Join-Path (Join-Path $r $safe) $ManifestName))) { return (Join-Path $r $safe) } }
+    foreach ($r in @(Get-Roots) + @(Get-Temps)) { $d = Find-InRoot $r $Name; if ($d) { return $d } }
 }
 # Where a download is, or where it would start.
 function Get-ModelFolder([string]$Name, $GB, [string]$Dest) {
@@ -6654,7 +6658,7 @@ function Get-ModelFolder([string]$Name, $GB, [string]$Dest) {
         try { $null = [IO.Directory]::CreateDirectory($script:Temp); return (Join-Path $script:Temp $safe) }
         catch { Write-Warning "The folder for unfinished downloads is not available ($($script:Temp)), so this one goes straight to its final folder." }
     }
-    if ($Dest) { return (Join-Path $Dest $safe) }
+    if ($Dest) { return (Get-Home $Dest $Name) }
     Get-NewHome $Name $GB
 }
 
@@ -6702,9 +6706,14 @@ function Move-Tree([string]$From, [string]$To, [string]$Name) {
 }
 # After the last file: from the folder for unfinished downloads to the final one. Returns what the queue understands.
 function Complete-Place($Model, [string]$Folder) {
-    if (-not (Test-InTemp $Folder)) { return 'ok' }
+    Update-TreeOpt
+    if (-not (Test-InTemp $Folder)) {    # it was started before there was a folder tree
+        $root = Get-RootOf $Folder; $to = Get-Home $root $Model.Name
+        if ((Get-Opt 'treeNew') -and (Test-Same (Split-Path -Parent $Folder) $root) -and -not (Test-OwnFiles $Folder (Read-Manifest $Folder)) -and (Move-Place $Folder $to) -eq 'ok') { Write-Host "Moved to $to" -ForegroundColor Green }
+        return 'ok'
+    }
     $dest = Read-Dest
-    $to = if ($dest) { Join-Path $dest (Get-SafeName $Model.Name) } else { Get-NewHome $Model.Name $Model.GB }
+    $to = if ($dest) { Get-Home $dest $Model.Name } else { Get-NewHome $Model.Name $Model.GB }
     Publish-Moving $true
     try { $r = Move-Tree $Folder $to $Model.Name } finally { Publish-Moving $false }
     if ($r -eq 'ok') { Write-Host "Moved to $to" -ForegroundColor Green; return 'ok' }
@@ -6735,7 +6744,7 @@ function Set-ItemDest([string]$Name, [string]$Path) {
         if (-not $root) { $root = $script:Root }
         $here = Find-ModelFolder $Name
         if (-not $here) { throw 'This download is not on a connected drive.' }
-        if (Test-Same (Split-Path -Parent $here) $root) { return "It is in $root already." }
+        if (Test-Same (Get-RootOf $here) $root) { return "It is in $root already." }
         if ($script:Job) { throw 'Another task is still running. Wait for it, then try again.' }
         $script:Shared.Extra = @{ Dest = $root }
         Start-AnyJob 'moveto' @($Name)
@@ -6747,7 +6756,7 @@ function Set-ItemDest([string]$Name, [string]$Path) {
     $target = if ($root) { $root } else { $script:Root }
     $text = "Goes to $target."
     if ($slot) { $slot.Shared.Dest = $root }
-    if ($inPlace -and -not (Test-Same (Split-Path -Parent $here) $target)) {
+    if ($inPlace -and -not (Test-Same (Get-RootOf $here) $target)) {
         $item.Dest = $target
         if ($slot) { $slot.Shared.Pause = $true; $text = "Stopping for a moment to move it to $target. It then goes on from where it was." }
         else { $text = "Goes to $target. What is there already moves along when it continues." }
@@ -6758,7 +6767,7 @@ function Set-ItemDest([string]$Name, [string]$Path) {
 function Move-Download($Model, [string]$Dest) {
     $from = Find-ModelFolder $Model.Name
     if (-not $from) { Write-Host "$($Model.Name) is not on a connected drive."; return }
-    $r = Move-Tree $from (Join-Path $Dest (Get-SafeName $Model.Name)) $Model.Name
+    $r = Move-Tree $from (Get-Home $Dest $Model.Name) $Model.Name
     if ($r -eq 'ok') { Write-Host "$($Model.Name) is now in $Dest" -ForegroundColor Green } elseif ($r -eq 'stopped') { Write-Host "Stopped. $($Model.Name) stays where it was." }
 }
 
@@ -6800,6 +6809,217 @@ function Get-FolderChoices {
     [ordered]@{ done = $(if ($script:LostRoot) { $script:LostRoot } else { $script:Root }); temp = $script:Temp; ask = $script:AskFolders; lost = $script:LostRoot; running = $script:Slots.Count; drives = @($drives | Select-Object -First 26) }
 }
 
+# ---- the folder tree: Models, Software and Knowledge, each with the sections of the list
+# A download sits either directly in a download folder, or two folders deeper: Models\Abliterated\<download>. The app finds it in
+# both places, so nothing is lost when organizing stops half way. Organizing only renames folders on the same drive; it never copies.
+$TreeTops = [ordered]@{ model = 'Models'; software = 'Software'; knowledge = 'Knowledge' }
+$TreeOther = 'Other'
+# For what is not in the list (trending, added by link, or dropped from it since): words in its name or use -> section. First match counts.
+$TreeWords = [ordered]@{
+    'Abliterated'                                = 'abliterat|uncensor|heretic'
+    'ControlNets and style add-ons'              = '\bcontrol ?nets?\b|\bloras?\b|\bip adapter'
+    'Embeddings and rerankers'                   = 'embed|rerank|sentence similarity|text ranking|feature extraction'
+    'OCR, speech, search'                        = 'speech recognition|whisper|parakeet|transcri|\bocr\b|speech to text'
+    'Speech and music'                           = 'text to speech|\btts\b|\baudio\b|\bmusic|\bvoice'
+    '3D, safety and other'                       = '\b3d\b|time series|forecast|\bguard\b|safety'
+    'Images and video'                           = '(text|image|video) to (image|video)|diffusion|\bflux\b|\bsdxl\b|makes (pictures|video)|edits (pictures|video)|picture to video'
+    'Vision and video'                           = '\bdepth\b|object detection|segment|image classif|\byolo|parser\b|finds objects'
+    'Robotics'                                   = 'robot'
+    'Translation and multilingual'               = 'translat'
+    'Weather and climate'                        = 'weather|climate'
+    'Satellite and mapping'                      = 'satellite|geospatial|earth observation'
+    'Biology and chemistry'                      = 'protein|chemi|biolog|genom|molecul'
+    'Coding, reverse engineering, game creation' = 'coder\b|\bcod(e|ing)\b|devstral|programming'
+    'Math, science and medical'                  = '\bmaths?\b|medical|\bmed\b|scien'
+    'Roleplay and creative writing'              = 'role ?play|creative|\bstor(y|ies)\b|writer'
+    'Chat, writing, reasoning, code'             = 'text generation|image text to text|any to any|\bchat|instruct|gguf|\bq\d\b|\biq\d|\b\d+(\.\d+)?b\b'
+}
+function Get-SectionFolder([string]$Section) {
+    $s = Get-SafeName ($Section -replace '^(Software|Knowledge):\s*', '')
+    if (-not $s) { return $TreeOther }
+    $s.Substring(0, 1).ToUpperInvariant() + $s.Substring(1)
+}
+# Where something belongs: its top folder and its section. $Source is only needed for what is not in the list.
+function Get-TreePlace([string]$Name, [string]$Source) {
+    $m = Get-ByName $Name
+    if (-not $m -and $script:OddModel -and $script:OddModel.Name -eq $Name) { $m = $script:OddModel }
+    $kind = if ($m -and $TreeTops.Contains("$($m.Kind)")) { "$($m.Kind)" } else { '' }
+    if ($m -and $kind -and "$($m.Category)" -notin '', 'Other', 'Trending now', "$LinkCategory") { return @{ Top = $TreeTops[$kind]; Section = (Get-SectionFolder $m.Category) } }
+    if ($m) { $Source = "$($m.Source)" }
+    if (-not $kind) { $kind = if ($Source -match '^(gh|web|osx):') { 'software' } elseif ($Source -match '^(data|zim|dir):') { 'knowledge' } else { 'model' } }
+    $section = $TreeOther
+    if ($kind -eq 'knowledge' -and $Source -like 'data:*') { $section = Get-SectionFolder 'Knowledge: training datasets' }
+    elseif ($kind -eq 'model') {
+        $text = "$Name $($m.Use) $Source" -replace '[_\-./:]+', ' '
+        foreach ($s in $TreeWords.Keys) { if ($text -match $TreeWords[$s]) { $section = Get-SectionFolder $s; break } }
+    }
+    @{ Top = $TreeTops[$kind]; Section = $section }
+}
+# The folder of a new download inside one of the download folders
+function Get-Home([string]$Root, [string]$Name) {
+    $safe = Get-SafeName $Name
+    if (-not (Get-Opt 'treeNew')) { return (Join-Path $Root $safe) }
+    $p = Get-TreePlace $Name
+    Join-Path (Join-Path (Join-Path $Root $p.Top) $p.Section) $safe
+}
+function Get-SubDirs([string]$Path) { try { [IO.Directory]::GetDirectories($Path) } catch { Write-Verbose "Not readable: $Path" } }
+# The section folders of a download folder that exist now
+function Get-SectionDirs([string]$Root) {
+    foreach ($top in $TreeTops.Values) {
+        $t = Join-Path $Root $top
+        if (-not [IO.Directory]::Exists($t) -or [IO.File]::Exists((Join-Path $t $ManifestName))) { continue }
+        $own = $false; foreach ($x in Get-Temps) { if (Test-Same $t $x) { $own = $true } }    # the folder for unfinished downloads can be called anything
+        if (-not $own) { Get-SubDirs $t }
+    }
+}
+# Every folder below $Root that holds a download
+function Get-ItemDirs([string]$Root) {
+    if (-not $Root -or -not [IO.Directory]::Exists($Root)) { return }
+    foreach ($d in Get-SubDirs $Root) { if ([IO.File]::Exists((Join-Path $d $ManifestName))) { $d } }
+    foreach ($s in Get-SectionDirs $Root) { foreach ($d in Get-SubDirs $s) { if ([IO.File]::Exists((Join-Path $d $ManifestName))) { $d } } }
+}
+function Find-InRoot([string]$Root, [string]$Name) {
+    if (-not $Root) { return }
+    $safe = Get-SafeName $Name
+    $d = Join-Path $Root $safe
+    if ([IO.File]::Exists((Join-Path $d $ManifestName))) { return $d }
+    foreach ($s in Get-SectionDirs $Root) { $d = Join-Path $s $safe; if ([IO.File]::Exists((Join-Path $d $ManifestName))) { return $d } }
+}
+# The download folder something is in, however deep. Unknown places: the folder around it.
+function Get-RootOf([string]$Folder) {
+    foreach ($r in @(Get-Temps) + @(Get-Roots)) { if ($r -and -not (Test-Same $Folder $r) -and (Test-Within $Folder $r)) { return $r } }
+    Split-Path -Parent $Folder
+}
+
+# Files you put into a download folder yourself, such as an unpacked program. Shortcuts may point at them.
+function Test-OwnFiles([string]$Folder, $Man) {
+    $known = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($f in $Man.files) { $null = $known.Add(("$($f.path)" -split '[\\/]')[0]) }
+    foreach ($n in $ManifestName, "$ManifestName.tmp", $AboutName, '_download.lock', "$($Man.archive)", '.hfd', '.cache', 'desktop.ini', 'Thumbs.db', '.DS_Store') { if ($n) { $null = $known.Add($n) } }
+    foreach ($e in [IO.Directory]::EnumerateFileSystemEntries($Folder)) {
+        $n = [IO.Path]::GetFileName($e)
+        if ($known.Contains($n) -or $n -match '^_(repair|sample|packing|speed-|test-)' -or $n -match '\.(old|partial|aria2|damaged|copying)$') { continue }
+        return $true
+    }
+    $false
+}
+# Only what is complete and in its final place may move. '' = it may, otherwise why not. Every move asks this, in both directions.
+function Get-MoveBar([string]$Folder, $Man) {
+    foreach ($t in Get-Temps) { if (Test-Within $Folder $t) { return 'temp' } }    # also when that folder is somewhere inside the main one
+    if (-not $Man -or $Man.status -ne 'complete' -or [IO.Directory]::Exists((Join-Path $Folder '.hfd'))) { return 'unfinished' }
+    foreach ($f in $Man.files) { if ($f.done) { continue }; $p = Join-Path $Folder "$($f.path)"; if ([IO.File]::Exists("$p.partial") -or [IO.File]::Exists("$p.aria2")) { return 'unfinished' } }
+    ''
+}
+# Names that must stay where they are now, because something works with them or is about to
+function Get-BusyNames {
+    @($script:Items | ForEach-Object { $_.Name }) + @($script:Slots.Keys) + @($script:PackNames) + @(if ($script:Packing) { $script:Packing.Name }) + @(if ($script:Keeper -and $script:Keeper.Name) { $script:Keeper.Name }) | Where-Object { $_ } | Select-Object -Unique
+}
+$TreeWhy = @{ unfinished = 'not finished yet'; temp = 'in the folder for unfinished downloads'; busy = 'in the download queue'; own = 'you added files of your own'; exists = 'there is a folder with that name already'; long = 'the name would become too long for Windows'; held = 'in use by another program' }
+$script:TreeNote = ''; $script:TreeNo = 0    # what the last run said, and how many there were
+# What organizing would do. Nothing is changed here.
+function Get-TreePlan([string[]]$Busy) {
+    $moves = [System.Collections.Generic.List[object]]::new(); $stay = [System.Collections.Generic.List[object]]::new(); $sorted = 0
+    foreach ($root in Get-Roots) {
+        foreach ($dir in Get-ItemDirs $root) {
+            if (-not (Test-Same (Split-Path -Parent $dir) $root)) { $sorted++; continue }
+            $man = Read-Manifest $dir
+            if (-not $man) { continue }
+            $name = "$($man.name)"
+            $place = Get-TreePlace $name "$($man.source)"
+            $to = Join-Path (Join-Path (Join-Path $root $place.Top) $place.Section) ([IO.Path]::GetFileName($dir))
+            $bar = Get-MoveBar $dir $man
+            $why = if ($bar) { $bar } elseif ($Busy -contains $name) { 'busy' } elseif ([IO.Directory]::Exists($to) -or [IO.File]::Exists($to)) { 'exists' } else { '' }
+            if (-not $why) {
+                $most = 0; foreach ($f in $man.files) { $most = [math]::Max($most, "$($f.path)".Length) }
+                if ($to.Length + 1 + $most -gt 255 -and $dir.Length + 1 + $most -le 255) { $why = 'long' }
+            }
+            if ($why) { $stay.Add([pscustomobject]@{ name = $name; why = $why }); continue }
+            $moves.Add([pscustomobject]@{ name = $name; root = $root; top = $place.Top; section = $place.Section; from = $dir; to = $to; own = (Test-OwnFiles $dir $man) })
+        }
+    }
+    @{ moves = $moves.ToArray(); stay = $stay.ToArray(); sorted = $sorted }
+}
+# The same for the page and the window: per download folder the sections with their items
+function Get-TreeView {
+    $plan = Get-TreePlan @(Get-BusyNames)
+    $order = @($TreeTops.Values)
+    [ordered]@{
+        count = $plan.moves.Count; own = @($plan.moves | Where-Object { $_.own }).Count; sorted = $plan.sorted; on = [bool](Get-Opt 'treeNew')
+        roots = @($plan.moves | Group-Object root | ForEach-Object {
+                [ordered]@{ path = $_.Name; sections = @($_.Group | Group-Object top, section | Sort-Object { $order.IndexOf($_.Group[0].top) }, { $_.Group[0].section } | ForEach-Object {
+                            [ordered]@{ top = $_.Group[0].top; section = $_.Group[0].section; items = @($_.Group | Sort-Object name | ForEach-Object { [ordered]@{ name = $_.name; own = $_.own } }) } }) }
+            })
+        stay = @($plan.stay | Sort-Object why, name | ForEach-Object { [ordered]@{ name = $_.name; why = $TreeWhy[$_.why] } })
+    }
+}
+
+# One rename on the same drive. Returns ok, or why it stays.
+function Move-Place([string]$From, [string]$To) {
+    $bar = Get-MoveBar $From (Read-Manifest $From)    # looked at again right before the move: a download can have started meanwhile
+    if ($bar) { return $bar }
+    $lock = Lock-Folder $From
+    if (-not $lock) { return 'held' }
+    $lock.Dispose()
+    try { [IO.File]::Delete((Join-Path $From '_download.lock')) } catch { return 'held' }
+    if ([IO.Directory]::Exists($To) -or [IO.File]::Exists($To)) { return 'exists' }
+    for ($try = 1; ; $try++) {
+        try { $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $To)); [IO.Directory]::Move($From, $To); return 'ok' }
+        catch { Write-Verbose "$From`: $($_.Exception.Message)"; if ($try -ge 3) { return 'held' }; Start-Sleep -Milliseconds (150 * $try) }    # a virus scanner can hold a file for a moment
+    }
+}
+# Removes a section, and the folder around it, when nothing at all is left in it.
+function Remove-EmptySection([string]$Section) {
+    foreach ($d in $Section, (Split-Path -Parent $Section)) {
+        try { if ([IO.Directory]::Exists($d) -and -not [IO.Directory]::GetFileSystemEntries($d).Count) { [IO.Directory]::Delete($d) } } catch { Write-Verbose "Kept: $d" }
+    }
+}
+function Write-TreeStay($Stay) {
+    foreach ($g in @($Stay) | Group-Object why) { Write-Host "  Stays, $($TreeWhy[$g.Name]): $(($g.Group.name | Sort-Object) -join ', ')" }
+}
+function Invoke-Organize([string[]]$Busy, [bool]$Own) {
+    $plan = Get-TreePlan $Busy
+    $stay = [System.Collections.Generic.List[object]]::new(); foreach ($s in $plan.stay) { $stay.Add($s) }
+    $n = 0; $done = 0; $sections = @{}
+    foreach ($m in $plan.moves) {
+        $n++
+        if (Test-Pause) { Write-Host 'Stopped. What was moved stays in the folder tree, the rest is where it was.'; break }
+        Write-Status "organizing $n of $($plan.moves.Count): $($m.name)  [P] stop" ([int](100 * $n / $plan.moves.Count))
+        if ($m.own -and -not $Own) { $stay.Add([pscustomobject]@{ name = $m.name; why = 'own' }); continue }
+        $r = Move-Place $m.from $m.to
+        if ($r -eq 'ok') { $done++; $sections[(Split-Path -Parent $m.to)] = $true } else { $stay.Add([pscustomobject]@{ name = $m.name; why = $r }); Remove-EmptySection (Split-Path -Parent $m.to) }
+    }
+    $script:TreeNote = "Organized $done download$(if ($done -ne 1) { 's' }) into $($sections.Count) folder$(if ($sections.Count -ne 1) { 's' }).$(if ($stay.Count) { " $($stay.Count) stayed where they were." })"
+    Write-Host $script:TreeNote -ForegroundColor Green
+    Write-TreeStay $stay
+}
+# Undo: everything from the tree goes back, side by side in its download folder. Also what was downloaded into the tree later.
+function Undo-Organize([string[]]$Busy) {
+    $stay = [System.Collections.Generic.List[object]]::new(); $done = 0; $n = 0
+    $all = @(foreach ($root in Get-Roots) { foreach ($d in Get-ItemDirs $root) { if (-not (Test-Same (Split-Path -Parent $d) $root)) { @{ Root = $root; From = $d } } } })
+    foreach ($m in $all) {
+        $n++
+        if (Test-Pause) { Write-Host 'Stopped. The rest is still in the folder tree.'; break }
+        $leaf = [IO.Path]::GetFileName($m.From)
+        Write-Status "putting back $n of $($all.Count): $leaf  [P] stop" ([int](100 * $n / $all.Count))
+        $name = "$((Read-Manifest $m.From).name)"
+        $r = if ($Busy -contains $name) { 'busy' } else { Move-Place $m.From (Join-Path $m.Root $leaf) }
+        if ($r -eq 'ok') { $done++; Remove-EmptySection (Split-Path -Parent $m.From) } else { $stay.Add([pscustomobject]@{ name = $name; why = $r }) }
+    }
+    $script:TreeNote = "Put $done download$(if ($done -ne 1) { 's' }) back side by side.$(if ($stay.Count) { " $($stay.Count) stayed in the folder tree." })"
+    Write-Host $script:TreeNote -ForegroundColor Green
+    Write-TreeStay $stay
+}
+# The buttons. $New = put new downloads into the tree from now on.
+function Start-Organize([string]$Do, [bool]$Own, [bool]$New) {
+    if ($script:Job) { throw 'Another task is still running. Wait for it, or press Stop.' }
+    $null = Set-Opt 'treeNew' ($Do -eq 'organize' -and $New)
+    Save-Config    # the task and the next downloads read it from there
+    $script:Shared.Extra = @{ Busy = @(Get-BusyNames); Own = $Own }
+    Start-AnyJob $Do @()
+    if ($Do -eq 'organize') { 'Organizing your downloads. The status log shows what happens.' } else { 'Putting your downloads back.' }
+}
+# A download that was running when the switch changed still has the old answer.
+function Update-TreeOpt { $c = Read-Config; if ($null -ne $c.Opt.treeNew) { $null = Set-Opt 'treeNew' $c.Opt.treeNew } }
 # ---- the same panel in the window. The controls are made from $OptionSpec.
 $ArchiveXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -7063,6 +7283,106 @@ function Invoke-RowMenu($Tag) {
     catch { Show-Message $_.Exception.Message }
 }
 
+# ---- the same in the window: the plan, two choices, and three buttons
+$TreeXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Organize into folders" Width="680" Height="700" MinWidth="480" MinHeight="420"
+        ShowInTaskbar="False" WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13">
+  <DockPanel Margin="18">
+    <TextBlock x:Name="TreeHead" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,10"/>
+    <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="0,12,0,0">
+      <Button x:Name="TreeUndo" Content="Put everything back" MinWidth="140" Margin="0,0,8,0"/>
+      <Button x:Name="TreeClose" Content="Close" MinWidth="90" IsCancel="True" Margin="0,0,8,0"/>
+      <Button x:Name="TreeGo" Content="Organize" MinWidth="110" FontWeight="SemiBold"/>
+    </WrapPanel>
+    <TextBlock x:Name="TreeStatus" DockPanel.Dock="Bottom" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,10,0,0" MinHeight="20" AutomationProperties.LiveSetting="Polite"/>
+    <CheckBox x:Name="TreeNewBox" DockPanel.Dock="Bottom" Content="Put new downloads into these folders too" Margin="0,8,0,0"/>
+    <CheckBox x:Name="TreeOwnBox" DockPanel.Dock="Bottom" Margin="0,10,0,0" Visibility="Collapsed"><TextBlock x:Name="TreeOwnText" TextWrapping="Wrap"/></CheckBox>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel x:Name="TreeBody" Margin="0,0,10,0"/>
+    </ScrollViewer>
+  </DockPanel>
+</Window>
+'@
+$script:TreeWin = $null; $script:TreeData = $null
+# One section: its name and number. A click shows what is in it.
+function Add-TreeSection($Body, [string]$Title, [string[]]$Names) {
+    $line = [System.Windows.Controls.Button]::new(); $line.Style = $script:Window.FindResource('CategoryHeader'); $line.FontSize = 13.5
+    $line.Content = "+  $Title   ($($Names.Count))"; $line.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
+    [System.Windows.Automation.AutomationProperties]::SetName($line, "$Title, $($Names.Count)")
+    $list = New-ArcText ($Names -join "`n") 'Muted' 4; $list.Margin = [System.Windows.Thickness]::new(26, 4, 0, 6); $list.Visibility = 'Collapsed'
+    $line.Tag = $list
+    $line.Add_Click({ $show = $this.Tag.Visibility -ne 'Visible'; $this.Tag.Visibility = if ($show) { 'Visible' } else { 'Collapsed' }; $this.Content = "$(if ($show) { [char]0x2212 } else { '+' })$("$($this.Content)".Substring(1))" })
+    $null = $Body.Children.Add($line); $null = $Body.Children.Add($list)
+}
+function Update-TreeBody {
+    $ui = $script:TreeUI; $t = $script:TreeData; $own = [bool]$ui.TreeOwnBox.IsChecked
+    $body = $ui.TreeBody; $body.Children.Clear()
+    $n = 0; $folders = 0; $kept = [System.Collections.Generic.List[string]]::new()
+    foreach ($r in $t.roots) {
+        if (@($t.roots).Count -gt 1) { $null = $body.Children.Add((New-ArcText $r.path 'Muted' 10)) }
+        $top = ''
+        foreach ($s in $r.sections) {
+            $names = @(foreach ($i in $s.items) { if ($own -or -not $i.own) { $i.name } else { $kept.Add($i.name) } })
+            if (-not $names.Count) { continue }
+            if ($s.top -ne $top) { $top = $s.top; $h = New-ArcText $top 'Fg' 12; $h.FontWeight = 'SemiBold'; $h.FontSize = 15; $null = $body.Children.Add($h) }
+            Add-TreeSection $body $s.section $names
+            $n += $names.Count; $folders++
+        }
+    }
+    $stay = [ordered]@{}
+    foreach ($x in $t.stay) { if (-not $stay.Contains($x.why)) { $stay[$x.why] = @() }; $stay[$x.why] += $x.name }
+    if ($kept.Count) { $stay[$TreeWhy.own] = $kept.ToArray() }
+    if ($stay.Count) {
+        $h = New-ArcText 'Stays where it is' 'Fg' 16; $h.FontWeight = 'SemiBold'; $h.FontSize = 15; $null = $body.Children.Add($h)
+        foreach ($k in $stay.Keys) { Add-TreeSection $body ($k.Substring(0, 1).ToUpper() + $k.Substring(1)) $stay[$k] }
+    }
+    $ui.TreeHead.Text = if ($n) { "$n download$(if ($n -ne 1) { 's' }) will move into $folders folder$(if ($folders -ne 1) { 's' }). They stay on the same drive, so this takes seconds.$(if ($t.sorted) { " $($t.sorted) are organized already." })" }
+    elseif ($t.sorted) { "Nothing left to organize. $($t.sorted) download$(if ($t.sorted -ne 1) { 's are' } else { ' is' }) in the folder tree." }
+    else { 'There is nothing to organize yet.' }
+    $ui.TreeOwnBox.Visibility = if ($t.own) { 'Visible' } else { 'Collapsed' }
+    $ui.TreeOwnText.Text = "Also move the $($t.own) folder$(if ($t.own -ne 1) { 's' }) I added files to, such as unpacked programs. Shortcuts to them stop working."
+    $ui.TreeNewBox.Visibility = if ($n) { 'Visible' } else { 'Collapsed' }    # the switch itself is in Options, Folders
+    $ui.TreeGo.IsEnabled = $n -and -not $script:Job; $ui.TreeUndo.IsEnabled = $t.sorted -and -not $script:Job
+}
+# Reads the drives again. After a run it also shows what came out of it.
+function Update-Tree {
+    $script:TreeData = Get-TreeView
+    $script:TreeUI.TreeNewBox.IsChecked = $script:TreeData.on -or -not $script:TreeData.sorted
+    Update-TreeBody
+    $script:TreeUI.TreeStatus.Text = $script:TreeNote
+}
+function Invoke-TreeButton([string]$Do) {
+    $ui = $script:TreeUI
+    try { $ui.TreeStatus.Text = Start-Organize $Do ([bool]$ui.TreeOwnBox.IsChecked) ([bool]$ui.TreeNewBox.IsChecked); $ui.TreeGo.IsEnabled = $false; $ui.TreeUndo.IsEnabled = $false }
+    catch { $ui.TreeStatus.Text = $_.Exception.Message }
+}
+function Show-Tree {
+    if (-not $script:TreeWin) {
+        $w = [System.Windows.Markup.XamlReader]::Parse($TreeXaml)
+        $script:TreeWin = $w
+        $w.Resources.MergedDictionaries.Add($script:Window.Resources)
+        $w.SetResourceReference([System.Windows.Controls.Control]::BackgroundProperty, 'Panel')
+        $w.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Fg')
+        $w.Owner = $script:Window
+        $ui = @{}
+        foreach ($n in 'TreeHead', 'TreeUndo', 'TreeClose', 'TreeGo', 'TreeStatus', 'TreeNewBox', 'TreeOwnBox', 'TreeOwnText', 'TreeBody') { $ui[$n] = $w.FindName($n) }
+        $script:TreeUI = $ui
+        foreach ($n in 'TreeNewBox', 'TreeOwnBox') { $ui[$n].SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Fg') }
+        $w.Add_Closing({ param($from, $e) if (-not $script:Leaving) { $e.Cancel = $true; $script:TreeWin.Hide() } })
+        $ui.TreeClose.Add_Click({ $script:TreeWin.Hide() })
+        $ui.TreeOwnBox.Add_Click({ Update-TreeBody })
+        $ui.TreeGo.Add_Click({ Invoke-TreeButton 'organize' })
+        $ui.TreeUndo.Add_Click({ Invoke-TreeButton 'flatten' })
+    }
+    $ui = $script:TreeUI
+    $script:TreeData = Get-TreeView
+    $ui.TreeOwnBox.IsChecked = $false; $ui.TreeNewBox.IsChecked = $script:TreeData.on -or -not $script:TreeData.sorted
+    $ui.TreeStatus.Text = if ($script:Job) { 'Another task is running. Wait for it, or stop it.' } else { '' }
+    Update-TreeBody
+    $script:TreeWin.Show(); $null = $script:TreeWin.Activate()
+}
 # ---- the same Options panel in the window. The settings that used to stand in the side bar move in here.
 $OptionsXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -7113,6 +7433,8 @@ $OptionsXaml = @'
           <TextBlock x:Name="FoldersText" TextWrapping="Wrap" Margin="0,0,0,8"/>
           <Button x:Name="FoldersButton" Content="Choose folders..." HorizontalAlignment="Left"/>
           <CheckBox x:Name="AskFoldersBox" Content="Ask where downloads go every time I open the app" Margin="0,12,0,0"/>
+          <StackPanel x:Name="FolderItems" Margin="0,4,0,0"/>
+          <Button x:Name="TreeOptButton" Content="Organize into folders..." HorizontalAlignment="Left" Margin="0,14,0,0"/>
         </StackPanel>
         <StackPanel x:Name="PageMore" Margin="0,0,10,0" Visibility="Collapsed"/>
       </Grid>
@@ -7205,6 +7527,7 @@ function Update-OptFields {
         $ui.StartBox.Text = if ($script:StartAt) { $script:StartAt.ToString('yyyy-MM-dd HH:mm') } else { '' }; $ui.StartBox.Tag = $ui.StartBox.Text
         $ui.StopBox.Text = if ($script:EndAt) { $script:EndAt.ToString('yyyy-MM-dd HH:mm') } else { '' }; $ui.StopBox.Tag = $ui.StopBox.Text
         $ui.AskFoldersBox.IsChecked = $script:AskFolders
+        $ui.FolderItems.Children.Clear(); foreach ($o in ($PanelSpec | Where-Object { $_.id -eq 'folders' }).items) { foreach ($c in New-OptControl $o) { $null = $ui.FolderItems.Children.Add($c) } }    # organizing changes it too
         Set-OptStatus '' $false
     }
     finally { $script:OptFilling = $false }
@@ -7218,7 +7541,7 @@ function Show-Options {
         $w.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Fg')
         $w.Owner = $script:Window
         $ui = @{}
-        foreach ($n in 'OptTabs', 'OptStatus', 'OptScroll', 'PageSchedule', 'PageSpeed', 'PageDownloads', 'PageFolders', 'PageMore', 'NowText', 'StartBox', 'StopBox', 'TableOn', 'TableRows', 'TableButtons', 'OutBox', 'OutLimit', 'OutUnit', 'AnywayButton', 'LimitText', 'LimitQuick', 'SpeedItems', 'SlowItems', 'WhyButton', 'WhyText', 'WatchText', 'FoldersText', 'FoldersButton', 'AskFoldersBox') { $ui[$n] = $w.FindName($n) }
+        foreach ($n in 'OptTabs', 'OptStatus', 'OptScroll', 'PageSchedule', 'PageSpeed', 'PageDownloads', 'PageFolders', 'PageMore', 'NowText', 'StartBox', 'StopBox', 'TableOn', 'TableRows', 'TableButtons', 'OutBox', 'OutLimit', 'OutUnit', 'AnywayButton', 'LimitText', 'LimitQuick', 'SpeedItems', 'SlowItems', 'WhyButton', 'WhyText', 'WatchText', 'FoldersText', 'FoldersButton', 'AskFoldersBox', 'FolderItems', 'TreeOptButton') { $ui[$n] = $w.FindName($n) }
         $script:OptUI = $ui
         foreach ($n in 'TableOn', 'AskFoldersBox') { $ui[$n].SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Fg') }
         $w.Add_Closing({ param($from, $e) if (-not $script:Leaving) { $e.Cancel = $true; $script:OptWindow.Hide() } })
@@ -7252,6 +7575,7 @@ function Show-Options {
         $ui.AnywayButton.Add_Click({ Invoke-OptChange { Set-Anyway (-not $script:Anyway) } })
         $ui.WhyButton.Add_Click({ if ($script:Job) { Set-OptStatus 'Another task is still running. Wait for it, then try again.' $true; return }; $script:SlowReport = @(); $script:Shared.Extra = Get-SlowFacts; Start-Task 'whyslow' @() })
         $ui.FoldersButton.Add_Click({ Show-Folders; Update-OptNow })
+        $ui.TreeOptButton.Add_Click({ $script:OptWindow.Hide(); Show-Tree })
         $ui.AskFoldersBox.Add_Click({ $script:AskFolders = [bool]$this.IsChecked; Save-Config; Set-OptStatus 'Saved.' $false })
     }
     Update-OptFields
@@ -8213,11 +8537,13 @@ $WorkerScript = {
     $list = @($Models | Where-Object { $JobNames -contains $_.Name })
     if (Initialize-Native) { try { [AiModelDownloader.Native]::KeepAwake($true) } catch { Write-Verbose 'Sleep setting not changed.' } }
     try {
-        if ($JobMode -eq 'item') { Reset-Pause; if (-not $list.Count -and $Shared.Extra.Model) { $list = @($Shared.Extra.Model) }; $Shared.Result = if ($list.Count) { Invoke-OneItem $list[0] } else { 'skipped' } }
+        if ($JobMode -eq 'item') { Reset-Pause; $script:OddModel = $Shared.Extra.Model; if (-not $list.Count -and $Shared.Extra.Model) { $list = @($Shared.Extra.Model) }; $Shared.Result = if ($list.Count) { Invoke-OneItem $list[0] } else { 'skipped' } }
         elseif ($JobMode -eq 'hw') { Update-Hardware }
         elseif ($JobMode -eq 'updates') { Test-Updates }
         elseif ($JobMode -eq 'copy') { Reset-Pause; foreach ($m in $list) { $null = Copy-Download $m; if ($Shared.Pause) { break } } }
         elseif ($JobMode -eq 'moveto') { Reset-Pause; foreach ($m in $list) { Move-Download $m "$($Shared.Extra.Dest)"; if ($Shared.Pause) { break } } }
+        elseif ($JobMode -eq 'organize') { Reset-Pause; Invoke-Organize $Shared.Extra.Busy ([bool]$Shared.Extra.Own); $Shared.Result = $script:TreeNote }
+        elseif ($JobMode -eq 'flatten') { Reset-Pause; Undo-Organize $Shared.Extra.Busy; $Shared.Result = $script:TreeNote }
         elseif ($JobMode -eq 'restore') { Reset-Pause; foreach ($m in $list) { Restore-Download $m; if ($Shared.Pause) { break } } }
         elseif ($JobMode -in 'health', 'healthall') { Reset-Pause; if ($JobMode -eq 'health') { Test-Health $JobNames } else { Test-Health -All }; $Shared.Result = @{ Ok = $true; Damaged = $script:Damaged.ToArray(); Again = $script:FetchAgain.ToArray() } }
         elseif ($JobMode -eq 'try') { Reset-Pause; Import-Tries; foreach ($m in $list) { Test-Model $m; if ($Shared.Pause) { break } } }
@@ -8938,6 +9264,7 @@ $WindowXaml = @'
             <TextBlock x:Name="FolderText" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Margin="0,0,0,4"/>
             <Button x:Name="FolderButton" Content="Change Folder..."/>
             <Button x:Name="OpenButton" Content="Open Folder"/>
+            <Button x:Name="TreeButton" Content="Organize into Folders... (B)" ToolTip="Sorts your downloads into Models, Software and Knowledge, with the sections of this list. You see the plan first."/>
             <ToggleButton x:Name="LogSwitch" Style="{StaticResource Switch}" Content="Status Log" IsChecked="True" Margin="0,12,0,2"/>
             <TextBlock Text="A coloured letter marks a Core pick." TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="11" Margin="0,8,0,0"/>
           </StackPanel>
@@ -9697,7 +10024,7 @@ function Update-Marks {
 }
 
 function Set-Busy([bool]$Busy) {
-    foreach ($name in 'VerifyButton', 'FolderButton', 'SpeedButton', 'SumButton', 'TrendButton', 'PackButton', 'UnpackButton', 'ProxyButton', 'ProxyTestButton', 'ProtectButton', 'RepairButton', 'ScanButton', 'FitButton', 'LinksButton', 'StatsButton', 'HwButton', 'HwEditButton', 'UpdatesButton', 'AboutButton', 'ImportLmButton', 'ImportOllamaButton') { $script:UI[$name].IsEnabled = -not $Busy }
+    foreach ($name in 'VerifyButton', 'FolderButton', 'TreeButton', 'SpeedButton', 'SumButton', 'TrendButton', 'PackButton', 'UnpackButton', 'ProxyButton', 'ProxyTestButton', 'ProtectButton', 'RepairButton', 'ScanButton', 'FitButton', 'LinksButton', 'StatsButton', 'HwButton', 'HwEditButton', 'UpdatesButton', 'AboutButton', 'ImportLmButton', 'ImportOllamaButton') { $script:UI[$name].IsEnabled = -not $Busy }
     $script:UI.StopButton.IsEnabled = $Busy
 }
 
@@ -9725,6 +10052,7 @@ function Complete-Job {
     if ($job.Mode -eq 'speed') { $script:UI.EngineBox.SelectedIndex = @($EngineNames.Keys).IndexOf($script:Downloader) }
     if ($job.Mode -in 'checksum', 'anyfile', 'listed') { Complete-Sums $job }
     if ($job.Mode -in 'copy', 'restore', 'health', 'healthall', 'try') { Update-HaveInfo; if ($script:Arc -and $script:Arc.IsVisible) { Update-Archive; $script:ArcUI.ArcStatus.Text = 'Finished. Details are in the status log.' } }
+    if ($script:TreeWin -and $script:TreeWin.IsVisible) { if ($job.Mode -in 'organize', 'flatten') { Update-Tree } else { $script:TreeUI.TreeStatus.Text = ''; Update-TreeBody } }
     if ($job.Mode -eq 'trending') { Add-TrendCards; $script:SortOn = $true; Set-Order }
     Update-Marks
 }
@@ -10056,6 +10384,7 @@ function Show-Window {
     }
 
     $script:UI.FolderButton.Add_Click({ Show-Folders })
+    $script:UI.TreeButton.Add_Click({ Show-Tree })
     $script:UI.OpenButton.Add_Click({ Invoke-Item -LiteralPath $script:Root })
     $script:UI.TokenButton.Add_Click({
             $typed = Show-InputDialog 'Paste your Hugging Face token. It is kept in memory only, never saved.' $true
@@ -10113,6 +10442,7 @@ function Show-Window {
                     'C' { Invoke-Button 'ClearButton' }
                     'M' { Invoke-Button 'SumButton' }
                     'K' { Invoke-Button 'ArchiveButton' }
+                    'B' { Invoke-Button 'TreeButton' }
                     'N' { Invoke-Button 'LinkButton' }
                     'W' { Invoke-Button 'RemoteButton' }
                     'G' { Invoke-Button 'HwButton' }
@@ -10140,7 +10470,7 @@ function Show-Window {
             try {
                 Read-LogQueue
                 if ($script:Job) {
-                    if ($script:Shared.Status -and -not $script:Shared.Pause) { $script:UI.StatusText.Text = $script:Shared.Status }
+                    if ($script:Shared.Status -and -not $script:Shared.Pause) { $script:UI.StatusText.Text = $script:Shared.Status; if ($script:Job.Mode -in 'organize', 'flatten' -and $script:TreeWin) { $script:TreeUI.TreeStatus.Text = $script:Shared.Status } }
                     $script:UI.Progress.Value = $script:Shared.Percent
                     if ($script:Job.Handle.IsCompleted) { Complete-Job }
                 }
@@ -10415,7 +10745,7 @@ function Get-WebState([long]$Since) {
         remote = [ordered]@{ on = $script:RemoteOn; state = $script:Remote.State; you = $script:Caller; name = "$($script:Phone.name)"; push = [bool]$script:Phone.sub }
         queue = $queueNow; peek = $peek; finished = @($script:Finished | Select-Object -First 12 | ForEach-Object { @{ name = $_.Name; size = $_.Size; result = $_.Result; at = $_.At.ToString('HH:mm') } })
         check = $script:LastCheck; listed = $script:LastListed
-        foldersDue = $script:FoldersDue; temp = $script:Temp; roots = @(Get-Roots)
+        tree = @{ no = $script:TreeNo; note = $script:TreeNote }; foldersDue = $script:FoldersDue; temp = $script:Temp; roots = @(Get-Roots)
         away = $script:Away; copies = @($script:Copies.Keys); keeper = $(if ($script:Keeper) { "$($script:Keeper.Shared.Status)" } else { '' })
         have = $have; log = $lines; logNext = $script:LogStart + $script:WebLog.Count
         trend = $(if ($script:Trend) { @{ date = "$($script:Trend.date)"; ollama = @($script:Trend.ollama) } } else { $null }); stats = $script:StatsDate; token = [bool]$script:Shared.Token; proxy = $script:Proxy -replace '//[^@/]+@', '//'; proxyReady = Test-ProxyReady
@@ -10456,6 +10786,7 @@ function Invoke-WebAction($In) {
         'folders' { $m = Set-Folders "$($In.done)" "$($In.temp)" ([bool]$In.ask); $script:ListVersion++; return $m }
         'foldersok' { $script:FoldersDue = $false; return '' }
         'dest' { return (Set-ItemDest "$($In.name)" "$($In.value)") }
+        { $_ -in 'organize', 'flatten' } { return (Start-Organize $op ([bool]$In.own) ([bool]$In.new)) }
         'opendest' { $f = Find-ModelFolder "$($In.name)"; if (-not $f) { throw 'Nothing is there yet.' }; Invoke-Item -LiteralPath $f; return '' }
         'archive' { return (Invoke-ArchiveAction "$($In.act)" "$($In.value)" $names) }
         'stopjob' { if ($script:Job) { $script:Shared.Pause = $true }; return '' }
@@ -10542,6 +10873,7 @@ function Invoke-WebRequestHandler($Client, [string]$Key, [int]$WebPort) {
         if ($request.Method -eq 'GET' -and $path -eq '/api/push' -and $script:Caller -eq 'phone') { Send-Json $Client @{ key = Get-VapidPublic }; return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/state') { $since = 0L; if ($query -match '^since=(\d{1,15})$') { $since = [long]$Matches[1] }; Send-Json $Client (Get-WebState $since); return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/folders') { Send-Json $Client (Get-FolderChoices); return }
+        if ($request.Method -eq 'GET' -and $path -eq '/api/organize') { Send-Json $Client (Get-TreeView); return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/archive') { Send-Json $Client (Get-ArchiveView); return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/files') { Send-Json $Client @{ downloads = @(Get-CheckFiles) }; return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/options') { Send-Json $Client (Get-OptionsView); return }
@@ -10573,6 +10905,7 @@ function Complete-JobResult($Job) {
         'trending' { Import-Trending }
         'try' { Import-Tries }
         { $_ -in 'health', 'healthall' } { if ($Job.Shared.Result) { Complete-Upkeep $Job.Shared.Result } }
+        { $_ -in 'organize', 'flatten' } { $script:TreeNo++; $script:TreeNote = "$($Job.Shared.Result)" }
         'speed' { Use-SpeedResult $Job.Shared.Result }
         'whyslow' { $script:SlowReport = @($Job.Shared.Result | ForEach-Object { $_ }) }
         'listed' { $script:LastListed = @{ name = "$($Job.Shared.Result.Name)"; note = "$($Job.Shared.Result.Note)"; rows = @($Job.Shared.Result.Rows) } }
