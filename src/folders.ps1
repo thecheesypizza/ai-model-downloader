@@ -30,10 +30,9 @@ function Test-Writable([string]$Path) {
 }
 function Get-Temps { foreach ($t in @($script:Temp) + @($script:OldTemps)) { if ($t -and [IO.Directory]::Exists($t)) { $t } } }
 function Test-InTemp([string]$Folder) { foreach ($t in Get-Temps) { if (Test-Same (Split-Path -Parent $Folder) $t) { return $true } }; $false }
-function Test-Holds([string]$Path) { if (-not $Path -or -not [IO.Directory]::Exists($Path)) { return $false }; foreach ($d in [IO.Directory]::EnumerateDirectories($Path)) { if ([IO.File]::Exists((Join-Path $d $ManifestName))) { return $true } }; $false }
+function Test-Holds([string]$Path) { if (-not $Path -or -not [IO.Directory]::Exists($Path)) { return $false }; [bool]@(Get-ItemDirs $Path | Select-Object -First 1).Count }
 function Find-ModelFolder([string]$Name) {
-    $safe = Get-SafeName $Name
-    foreach ($r in @(Get-Roots) + @(Get-Temps)) { if ($r -and [IO.File]::Exists((Join-Path (Join-Path $r $safe) $ManifestName))) { return (Join-Path $r $safe) } }
+    foreach ($r in @(Get-Roots) + @(Get-Temps)) { $d = Find-InRoot $r $Name; if ($d) { return $d } }
 }
 # Where a download is, or where it would start.
 function Get-ModelFolder([string]$Name, $GB, [string]$Dest) {
@@ -45,7 +44,7 @@ function Get-ModelFolder([string]$Name, $GB, [string]$Dest) {
         try { $null = [IO.Directory]::CreateDirectory($script:Temp); return (Join-Path $script:Temp $safe) }
         catch { Write-Warning "The folder for unfinished downloads is not available ($($script:Temp)), so this one goes straight to its final folder." }
     }
-    if ($Dest) { return (Join-Path $Dest $safe) }
+    if ($Dest) { return (Get-Home $Dest $Name) }
     Get-NewHome $Name $GB
 }
 
@@ -93,9 +92,14 @@ function Move-Tree([string]$From, [string]$To, [string]$Name) {
 }
 # After the last file: from the folder for unfinished downloads to the final one. Returns what the queue understands.
 function Complete-Place($Model, [string]$Folder) {
-    if (-not (Test-InTemp $Folder)) { return 'ok' }
+    Update-TreeOpt
+    if (-not (Test-InTemp $Folder)) {    # it was started before there was a folder tree
+        $root = Get-RootOf $Folder; $to = Get-Home $root $Model.Name
+        if ((Get-Opt 'treeNew') -and (Test-Same (Split-Path -Parent $Folder) $root) -and -not (Test-OwnFiles $Folder (Read-Manifest $Folder)) -and (Move-Place $Folder $to) -eq 'ok') { Write-Host "Moved to $to" -ForegroundColor Green }
+        return 'ok'
+    }
     $dest = Read-Dest
-    $to = if ($dest) { Join-Path $dest (Get-SafeName $Model.Name) } else { Get-NewHome $Model.Name $Model.GB }
+    $to = if ($dest) { Get-Home $dest $Model.Name } else { Get-NewHome $Model.Name $Model.GB }
     Publish-Moving $true
     try { $r = Move-Tree $Folder $to $Model.Name } finally { Publish-Moving $false }
     if ($r -eq 'ok') { Write-Host "Moved to $to" -ForegroundColor Green; return 'ok' }
@@ -126,7 +130,7 @@ function Set-ItemDest([string]$Name, [string]$Path) {
         if (-not $root) { $root = $script:Root }
         $here = Find-ModelFolder $Name
         if (-not $here) { throw 'This download is not on a connected drive.' }
-        if (Test-Same (Split-Path -Parent $here) $root) { return "It is in $root already." }
+        if (Test-Same (Get-RootOf $here) $root) { return "It is in $root already." }
         if ($script:Job) { throw 'Another task is still running. Wait for it, then try again.' }
         $script:Shared.Extra = @{ Dest = $root }
         Start-AnyJob 'moveto' @($Name)
@@ -138,7 +142,7 @@ function Set-ItemDest([string]$Name, [string]$Path) {
     $target = if ($root) { $root } else { $script:Root }
     $text = "Goes to $target."
     if ($slot) { $slot.Shared.Dest = $root }
-    if ($inPlace -and -not (Test-Same (Split-Path -Parent $here) $target)) {
+    if ($inPlace -and -not (Test-Same (Get-RootOf $here) $target)) {
         $item.Dest = $target
         if ($slot) { $slot.Shared.Pause = $true; $text = "Stopping for a moment to move it to $target. It then goes on from where it was." }
         else { $text = "Goes to $target. What is there already moves along when it continues." }
@@ -149,7 +153,7 @@ function Set-ItemDest([string]$Name, [string]$Path) {
 function Move-Download($Model, [string]$Dest) {
     $from = Find-ModelFolder $Model.Name
     if (-not $from) { Write-Host "$($Model.Name) is not on a connected drive."; return }
-    $r = Move-Tree $from (Join-Path $Dest (Get-SafeName $Model.Name)) $Model.Name
+    $r = Move-Tree $from (Get-Home $Dest $Model.Name) $Model.Name
     if ($r -eq 'ok') { Write-Host "$($Model.Name) is now in $Dest" -ForegroundColor Green } elseif ($r -eq 'stopped') { Write-Host "Stopped. $($Model.Name) stays where it was." }
 }
 

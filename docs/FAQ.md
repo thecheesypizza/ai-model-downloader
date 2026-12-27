@@ -269,6 +269,20 @@ Under the ticked items, and at the top of the download manager, you see for ever
 </details>
 
 <details>
+<summary><b>How do I organize my downloads into folders?</b></summary>
+
+Press Organize into folders (B). You see the plan first: Models, Software and Knowledge, and in each the sections of this list. Press Organize to do it. Folders are only moved on their own drive, so it takes seconds and needs no extra space. What is still downloading, waiting or unfinished is never moved, and neither is anything in the folder for unfinished downloads. The same goes for a folder you added files to, unless you tick the box for it. Put everything back undoes it.
+
+</details>
+
+<details>
+<summary><b>Do my programs still find a model after organizing?</b></summary>
+
+What you sent to LM Studio or Ollama keeps working. If you pointed another program, a shortcut or a script at a file in the download folder, give it the new place, or press Put everything back.
+
+</details>
+
+<details>
 <summary><b>How do I use several drives?</b></summary>
 
 Under Archive tools, Drives and second copies, add a folder on each drive. A drive for downloads holds other items than the main folder. A drive for second copies holds the same ones again. When a drive is unplugged, the list still shows what is on it.

@@ -48,6 +48,8 @@ $OptionsXaml = @'
           <TextBlock x:Name="FoldersText" TextWrapping="Wrap" Margin="0,0,0,8"/>
           <Button x:Name="FoldersButton" Content="Choose folders..." HorizontalAlignment="Left"/>
           <CheckBox x:Name="AskFoldersBox" Content="Ask where downloads go every time I open the app" Margin="0,12,0,0"/>
+          <StackPanel x:Name="FolderItems" Margin="0,4,0,0"/>
+          <Button x:Name="TreeOptButton" Content="Organize into folders..." HorizontalAlignment="Left" Margin="0,14,0,0"/>
         </StackPanel>
         <StackPanel x:Name="PageMore" Margin="0,0,10,0" Visibility="Collapsed"/>
       </Grid>
@@ -140,6 +142,7 @@ function Update-OptFields {
         $ui.StartBox.Text = if ($script:StartAt) { $script:StartAt.ToString('yyyy-MM-dd HH:mm') } else { '' }; $ui.StartBox.Tag = $ui.StartBox.Text
         $ui.StopBox.Text = if ($script:EndAt) { $script:EndAt.ToString('yyyy-MM-dd HH:mm') } else { '' }; $ui.StopBox.Tag = $ui.StopBox.Text
         $ui.AskFoldersBox.IsChecked = $script:AskFolders
+        $ui.FolderItems.Children.Clear(); foreach ($o in ($PanelSpec | Where-Object { $_.id -eq 'folders' }).items) { foreach ($c in New-OptControl $o) { $null = $ui.FolderItems.Children.Add($c) } }    # organizing changes it too
         Set-OptStatus '' $false
     }
     finally { $script:OptFilling = $false }
@@ -153,7 +156,7 @@ function Show-Options {
         $w.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Fg')
         $w.Owner = $script:Window
         $ui = @{}
-        foreach ($n in 'OptTabs', 'OptStatus', 'OptScroll', 'PageSchedule', 'PageSpeed', 'PageDownloads', 'PageFolders', 'PageMore', 'NowText', 'StartBox', 'StopBox', 'TableOn', 'TableRows', 'TableButtons', 'OutBox', 'OutLimit', 'OutUnit', 'AnywayButton', 'LimitText', 'LimitQuick', 'SpeedItems', 'SlowItems', 'WhyButton', 'WhyText', 'WatchText', 'FoldersText', 'FoldersButton', 'AskFoldersBox') { $ui[$n] = $w.FindName($n) }
+        foreach ($n in 'OptTabs', 'OptStatus', 'OptScroll', 'PageSchedule', 'PageSpeed', 'PageDownloads', 'PageFolders', 'PageMore', 'NowText', 'StartBox', 'StopBox', 'TableOn', 'TableRows', 'TableButtons', 'OutBox', 'OutLimit', 'OutUnit', 'AnywayButton', 'LimitText', 'LimitQuick', 'SpeedItems', 'SlowItems', 'WhyButton', 'WhyText', 'WatchText', 'FoldersText', 'FoldersButton', 'AskFoldersBox', 'FolderItems', 'TreeOptButton') { $ui[$n] = $w.FindName($n) }
         $script:OptUI = $ui
         foreach ($n in 'TableOn', 'AskFoldersBox') { $ui[$n].SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Fg') }
         $w.Add_Closing({ param($from, $e) if (-not $script:Leaving) { $e.Cancel = $true; $script:OptWindow.Hide() } })
@@ -187,6 +190,7 @@ function Show-Options {
         $ui.AnywayButton.Add_Click({ Invoke-OptChange { Set-Anyway (-not $script:Anyway) } })
         $ui.WhyButton.Add_Click({ if ($script:Job) { Set-OptStatus 'Another task is still running. Wait for it, then try again.' $true; return }; $script:SlowReport = @(); $script:Shared.Extra = Get-SlowFacts; Start-Task 'whyslow' @() })
         $ui.FoldersButton.Add_Click({ Show-Folders; Update-OptNow })
+        $ui.TreeOptButton.Add_Click({ $script:OptWindow.Hide(); Show-Tree })
         $ui.AskFoldersBox.Add_Click({ $script:AskFolders = [bool]$this.IsChecked; Save-Config; Set-OptStatus 'Saved.' $false })
     }
     Update-OptFields
