@@ -33,6 +33,18 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
+# What happens while it starts and closes: in the black window, and in Startup log.txt next to the program. Not in the background workers.
+$StartLog = Join-Path (Split-Path -Parent $PSCommandPath) 'Startup log.txt'
+function Write-Start([string]$Text) {
+    if ($Engine -or $Refresh) { return }
+    Write-Host "$(Get-Date -Format 'HH:mm:ss')  $Text" -ForegroundColor DarkGray
+    try { [IO.File]::AppendAllText($StartLog, "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss.f')  $PID$(if ($Elevated) { ' admin' })  $Text`r`n") } catch { Write-Verbose 'No startup log.' }
+}
+if (-not $Engine -and -not $Refresh) {
+    try { if ([IO.File]::Exists($StartLog) -and [IO.FileInfo]::new($StartLog).Length -gt 200KB) { [IO.File]::Delete($StartLog) } } catch { Write-Verbose 'Startup log kept.' }
+    Write-Start "Starting. Windows needed $([math]::Round(([DateTime]::Now - [System.Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds, 1)) seconds to load the program."
+}
+
 # ============================================================ MODEL TABLE ============================================================
 # No | Set | Name | GB | Use | License | Source | Files (blank = whole repo, ! = skip) | Warning
 # Source: owner/name on Hugging Face, data:owner/name for a dataset there, gh:owner/name on GitHub, web: a page,
@@ -1825,6 +1837,9 @@ function Save-Manifest([string]$Folder, $Manifest) {
     Write-Safely $path ($Manifest | ConvertTo-Json -Depth 6)
 }
 
+# The size as the folder knows it. Get-Length opens the file, and then a virus scanner can read all of it first: seconds for each
+# installer, minutes for a whole archive. Opening is only needed while something is still writing to it.
+function Get-ListedLength([string]$Path) { $i = [IO.FileInfo]::new($Path); if ($i.Exists) { $i.Length } else { 0L } }
 function Get-Downloads {
     $seen = @{}
     foreach ($dir in @(foreach ($r in @(Get-Roots) + @(Get-Temps)) { Get-ItemDirs $r })) {
@@ -1834,7 +1849,7 @@ function Get-Downloads {
         $have = 0L
         $total = 0L
         if ($man.archive) {
-            [pscustomobject]@{ Name = $man.name; Status = $man.status; Have = (Get-Length (Join-Path $dir "$($man.archive)")); Folder = $dir; Packed = $true
+            [pscustomobject]@{ Name = $man.name; Status = $man.status; Have = (Get-ListedLength (Join-Path $dir "$($man.archive)")); Folder = $dir; Packed = $true
                 Total = [long]($man.files | Measure-Object -Property size -Sum).Sum }
             continue
         }
@@ -1842,7 +1857,7 @@ function Get-Downloads {
             try { Assert-SafePath "$($file.path)" } catch { continue }
             $total += [long]$file.size
             $dest = Join-Path $dir $file.path
-            if ($file.done) { $have += Get-Length $dest } else { $have += Get-Length "$dest.partial" }
+            if ($file.done) { $have += Get-ListedLength $dest } elseif ($man.status -eq 'downloading') { $have += Get-Length "$dest.partial" } else { $have += Get-ListedLength "$dest.partial" }
         }
         # aria2 and hfdownloader keep pieces, so the number noted at the pause is the true one.
         if ($man.status -ne 'complete' -and [long]$man.downloaded -gt 0) { $have = [long]$man.downloaded }
@@ -8658,6 +8673,34 @@ function Test-OtherCopy($File) {
     catch { return $false }
 }
 
+# Another copy is there. If it is open it shows itself: the window comes to the front, the web page opens in the browser again.
+# While it is closing it stops its downloads first and cannot answer; then this one waits and goes on. Returns shown, gone or busy.
+function Wait-OtherCopy([int]$Seconds) {
+    try { [IO.File]::WriteAllText($ShowPath, 'show') } catch { Write-Verbose 'Could not ask the other copy.' }
+    $clock = [System.Diagnostics.Stopwatch]::StartNew(); $told = $false
+    try {
+        while ($clock.Elapsed.TotalSeconds -lt $Seconds) {
+            if (-not [IO.File]::Exists($ShowPath)) { return 'shown' }
+            if (-not (Test-OtherCopy (Read-QueueOwner))) { return 'gone' }
+            if (-not $told -and $clock.Elapsed.TotalSeconds -gt 3) { $told = $true; Write-Start "Another copy is still closing. It stops its downloads first. This one waits for it, up to $Seconds seconds." }
+            Start-Sleep -Milliseconds 300
+        }
+        'busy'
+    }
+    finally { try { [IO.File]::Delete($ShowPath) } catch { Write-Verbose 'Already gone.' } }
+}
+function Read-QueueOwner { try { [IO.File]::ReadAllText($QueuePath) | ConvertFrom-Json } catch { $null } }
+# It hangs. Only after your yes, and only the process that wrote the queue file.
+function Stop-OtherCopy([bool]$Window) {
+    $file = Read-QueueOwner
+    $text = 'Another copy of the downloader is still running in the background and does not answer. End it and open a new one? Your downloads and the queue are kept.'
+    Write-Start $text
+    $yes = if ($Window) { Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show($text, 'AI Model Downloader', 'YesNo', 'Question', 'Yes', 'DefaultDesktopOnly') -eq 'Yes' } else { "$(Read-Host 'End it? [Y/n]')" -notmatch '^\s*n' }
+    if (-not $yes) { return $false }
+    if (Test-OtherCopy $file) { try { $p = [System.Diagnostics.Process]::GetProcessById([int]$file.pid); $p.Kill($true); $null = $p.WaitForExit(8000) } catch { Write-Start "It could not be ended: $($_.Exception.Message)" } }
+    $true
+}
+
 # Loads the queue at the start. Returns 'other' (another copy is open), 'crashed' (carry on by itself) or 'normal'.
 function Restore-Queue {
     $file = $null
@@ -10252,11 +10295,14 @@ function Show-Window {
     }
     $script:UI.SortBox.SelectedIndex = 0
     Set-Theme $script:Theme
+    Write-Start "Drawing the list of $($Models.Count) entries."
     Add-ModelCards
     # With a long list only the first category starts open: closed ones are not drawn, so the window opens quickly.
     if ($Models.Count -gt 500) { foreach ($group in @($script:Groups | Select-Object -Skip 1)) { Set-GroupOpen $group.Header $false } }
+    foreach ($r in @(Get-Roots) + @(Get-Temps)) { Write-Start "Looking at your downloads in $r."; Write-Start "$(@(Get-ItemDirs $r).Count) found there." }
     Update-Count
     Update-Marks
+    Write-Start 'Opening the window.'
 
     $script:UI.ScaleSlider.Add_ValueChanged({
             $script:Scale = [math]::Round($this.Value, 2)
@@ -10504,14 +10550,16 @@ function Show-Window {
     $script:RemoteTimer.Interval = [TimeSpan]::FromMilliseconds(100)
     $script:RemoteTimer.Add_Tick({ try { Update-WindowRemote } catch { Add-Log "WARNING: $($_.Exception.Message)" } })
     $script:RemoteTimer.Start()
-    $script:Window.Add_ContentRendered({ if (-not $script:Shown) { $script:Shown = $true; if ($script:Going) { Show-Manager }; if ($script:FoldersDue) { Show-Folders } } })
+    $script:Window.Add_ContentRendered({ if (-not $script:Shown) { $script:Shown = $true; Write-Start 'Ready. Keep this black window open.'; if ($script:Going) { Show-Manager }; if ($script:FoldersDue) { Show-Folders } } })
 
     $script:Window.Add_Closing({
+            Write-Start 'Closing. It stops the downloads first, which can take half a minute.'
             if ($script:Job) { $script:Shared.Closing = $true; $script:Shared.Pause = $true; $null = $script:Job.Handle.AsyncWaitHandle.WaitOne(8000) }
             $script:RemoteTimer.Stop(); $script:Leaving = $true
             Stop-WebServer
             Stop-AllSlots    # lets curl and the others stop, and records the downloads as paused
             Save-UiSettings
+            Write-Start 'Closed. Your queue is saved.'
         })
 
     $null = $script:Window.ShowDialog()
@@ -10963,7 +11011,9 @@ function Start-WebPage([switch]$NoBrowser) {
     Start-WebServer
     $address = "http://127.0.0.1:$($script:WebServer.Port)/#key=$($script:WebServer.Key)"
     $script:WebOpen = $true
+    foreach ($r in @(Get-Roots) + @(Get-Temps)) { Write-Start "Looking at your downloads in $r."; Write-Start "$(@(Get-ItemDirs $r).Count) found there." }
     Update-HaveInfo
+    Write-Start 'Ready. Opening the page in your browser.'
     Write-Host ''
     Write-Host 'The web page is running. Keep this window open; you may minimise it.' -ForegroundColor Green
     Write-Host "If the page did not open by itself, copy this address into your browser:`n  $address"
@@ -10996,9 +11046,10 @@ function Start-WebPage([switch]$NoBrowser) {
     }
     finally {
         Stop-WebServer
-        Write-Host 'Closing. Downloads are paused and kept.'
+        Write-Start 'Closing. It stops the downloads first, which can take half a minute.'
         if ($script:Job) { $script:Shared.Closing = $true; $script:Shared.Pause = $true; $null = $script:Job.Handle.AsyncWaitHandle.WaitOne(8000) }
         Stop-AllSlots
+        Write-Start 'Closed. Your queue is saved.'
     }
 }
 
@@ -11031,8 +11082,9 @@ if ($Refresh) {
 
 # Lost if the elevated copy closes at once, so keep its window open long enough to read what went wrong.
 if ($Elevated) { trap { Write-Warning "$($_.Exception.Message)"; Write-Warning "$($_.ScriptStackTrace)"; $null = Microsoft.PowerShell.Utility\Read-Host 'Press Enter to close'; break } }
-if ($IsWindows -and -not $NoAdmin -and -not $Elevated -and -not (Test-Admin)) { if (Start-Elevated) { return } }
+if ($IsWindows -and -not $NoAdmin -and -not $Elevated -and -not (Test-Admin)) { Write-Start 'Asking Windows for administrator rights. Look for its question, it can be behind other windows.'; if (Start-Elevated) { Write-Start 'It goes on in a new window.'; return } }
 
+Write-Start 'Reading your settings.'
 $config = Read-Config
 Use-Config $config
 Read-Hardware
@@ -11064,16 +11116,14 @@ if (-not $script:Root) {
 $script:Shared = New-Shared
 $script:Job = $null
 if ($useWindow -or $Web) {
+    Write-Start "Reading the queue. Downloads are in $($script:Root)$(if ($script:Temp) { ", unfinished ones in $($script:Temp)" })."
     $script:StartState = Restore-Queue
     if ($script:StartState -eq 'other') {
-        # Ask the one that is open to show itself: the window comes to the front, the web page opens in the browser again.
-        try { [IO.File]::WriteAllText($ShowPath, 'show') } catch { Write-Verbose 'Could not ask the other copy.' }
-        Start-Sleep -Seconds 3
-        if (-not [IO.File]::Exists($ShowPath)) { return }
-        [IO.File]::Delete($ShowPath)
-        $text = 'The downloader is already open. Use that one, or close it first.'
-        if ($useWindow) { Add-Type -AssemblyName PresentationFramework; $null = [System.Windows.MessageBox]::Show($text, 'AI Model Downloader') } else { Write-Warning $text; Start-Sleep 4 }
-        return
+        $answer = Wait-OtherCopy 45
+        if ($answer -eq 'shown') { Write-Start 'It was open already. That one is in front now.'; return }
+        if ($answer -eq 'busy' -and -not (Stop-OtherCopy $useWindow)) { return }
+        $script:StartState = Restore-Queue
+        if ($script:StartState -eq 'other') { Write-Start 'The other copy could not be closed. Restart Windows, then open it again.'; Start-Sleep 8; return }
     }
     $script:FoldersDue = $script:AskFolders -or [bool]$script:LostRoot
     if ($script:LostRoot) { $script:Shared.Log.Enqueue("WARNING: Your folder $($script:LostRoot) is not available, so nothing continues by itself. Using $($script:Root) for now. Network drives need their full \\server\share name in administrator mode.") }
