@@ -27,6 +27,7 @@ param(
     [switch]$Elevated,  # set by the script itself when it restarts as administrator
     [int]$Port = 8765,  # first port to try for the web page
     [switch]$Refresh,   # only refresh the list and end (what the Windows task runs)
+    [ValidateSet('', 'update', 'start', 'stop', 'get')][string]$Llama = '',  # give all finished models to llama.cpp, or start it, and end
     [switch]$Engine     # load the functions only (used by the window's background worker)
 )
 
@@ -36,11 +37,11 @@ $ProgressPreference = 'SilentlyContinue'
 # What happens while it starts and closes: in the black window, and in Startup log.txt next to the program. Not in the background workers.
 $StartLog = Join-Path (Split-Path -Parent $PSCommandPath) 'Startup log.txt'
 function Write-Start([string]$Text) {
-    if ($Engine -or $Refresh) { return }
+    if ($Engine -or $Refresh -or $Llama) { return }
     Write-Host "$(Get-Date -Format 'HH:mm:ss')  $Text" -ForegroundColor DarkGray
     try { [IO.File]::AppendAllText($StartLog, "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss.f')  $PID$(if ($Elevated) { ' admin' })  $Text`r`n") } catch { Write-Verbose 'No startup log.' }
 }
-if (-not $Engine -and -not $Refresh) {
+if (-not $Engine -and -not $Refresh -and -not $Llama) {
     try { if ([IO.File]::Exists($StartLog) -and [IO.FileInfo]::new($StartLog).Length -gt 200KB) { [IO.File]::Delete($StartLog) } } catch { Write-Verbose 'Startup log kept.' }
     Write-Start "Starting. Windows needed $([math]::Round(([DateTime]::Now - [System.Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds, 1)) seconds to load the program."
 }
@@ -1840,9 +1841,16 @@ function Save-Manifest([string]$Folder, $Manifest) {
 # The size as the folder knows it. Get-Length opens the file, and then a virus scanner can read all of it first: seconds for each
 # installer, minutes for a whole archive. Opening is only needed while something is still writing to it.
 function Get-ListedLength([string]$Path) { $i = [IO.FileInfo]::new($Path); if ($i.Exists) { $i.Length } else { 0L } }
+# What is complete does not change any more. So its record is read once, and after that only when the file has another date or
+# size. With hundreds of downloads this is the difference between a glance and seconds, in which the window cannot answer a click.
+$script:DirCache = @{}
+function Get-RecordStamp([string]$Folder) { $i = [IO.FileInfo]::new((Join-Path $Folder $ManifestName)); if ($i.Exists) { "$($i.LastWriteTimeUtc.Ticks)|$($i.Length)" } else { '' } }
 function Get-Downloads {
     $seen = @{}
     foreach ($dir in @(foreach ($r in @(Get-Roots) + @(Get-Temps)) { Get-ItemDirs $r })) {
+        $stamp = Get-RecordStamp $dir
+        $known = $script:DirCache[$dir]
+        if ($known -and $known.Stamp -eq $stamp) { if (-not $seen[$known.Row.Name]) { $seen[$known.Row.Name] = $true; $known.Row }; continue }
         $man = Read-Manifest $dir
         if (-not $man -or $seen["$($man.name)"]) { continue }
         $seen["$($man.name)"] = $true
@@ -1861,7 +1869,9 @@ function Get-Downloads {
         }
         # aria2 and hfdownloader keep pieces, so the number noted at the pause is the true one.
         if ($man.status -ne 'complete' -and [long]$man.downloaded -gt 0) { $have = [long]$man.downloaded }
-        [pscustomobject]@{ Name = $man.name; Status = $(if ($man.status -eq 'complete' -and (Test-InTemp $dir)) { 'moving' } else { $man.status }); Have = $have; Total = $total; Folder = $dir; Packed = $false }
+        $row = [pscustomobject]@{ Name = $man.name; Status = $(if ($man.status -eq 'complete' -and (Test-InTemp $dir)) { 'moving' } else { $man.status }); Have = $have; Total = $total; Folder = $dir; Packed = $false }
+        if ($row.Status -eq 'complete' -and $stamp) { $script:DirCache[$dir] = @{ Stamp = $stamp; Row = $row } } else { $script:DirCache.Remove($dir) }
+        $row
     }
 }
 
@@ -4455,7 +4465,7 @@ function Update-Everything([switch]$OnlyWhenDue) {
         if ($OnlyWhenDue -and -not (Test-RefreshDue)) { return }
         $script:NewFound = 0; $script:FreshFlags = @()
         $problems = @()
-        foreach ($step in @{ Name = 'new models'; Do = { Find-NewModels } }, @{ Name = 'trending'; Do = { Update-Trending } }, @{ Name = 'download counts'; Do = { Update-Stats } }, @{ Name = 'comparison with the sources'; Do = { Import-Trending; Update-Watch } }, @{ Name = 'descriptions and licences'; Do = { Update-About } }) {
+        foreach ($step in @{ Name = 'new models'; Do = { Find-NewModels } }, @{ Name = 'trending'; Do = { Update-Trending } }, @{ Name = 'download counts'; Do = { Update-Stats } }, @{ Name = 'comparison with the sources'; Do = { Import-Trending; Update-Watch } }, @{ Name = 'descriptions and licences'; Do = { Update-About } }, @{ Name = 'what new entries are'; Do = { Update-FoundAbout } }) {
             if (Test-Pause) { Write-Host 'Refresh stopped. It is tried again later.'; return }
             try { & $step.Do } catch { $problems += $step.Name; Write-Warning "Refreshing $($step.Name) did not work: $($_.Exception.Message)" }
         }
@@ -5166,6 +5176,8 @@ $Shortcuts = @(
     , @('M', 'Verify a file against an MD5 / SHA checksum')
     , @('K', 'Archive tools: planner, drives, health, rules, trials, alerts')
     , @('B', 'Organize my downloads into folders like the list')
+    , @('X', 'Temporary files: look inside, delete, or continue')
+    , @('J', 'llama.cpp: give it all your models, and start it')
     , @('N', 'Add a download by its link')
     , @('W', 'Phone remote: control the downloads from your phone')
     , @('E', 'Open or close all categories')
@@ -5231,7 +5243,12 @@ $Faq = @(
     , @('How do I verify a file after a download?', 'Press Verify a file (M). Pick the downloaded file, or any other file on this PC. The checksums its publisher lists appear; pick one, or paste one from a website. Press Verify this file and compare: yours and the listed one are shown one above the other, with a clear match or no match.')
     , @('What does a matching checksum prove?', 'That your file is exactly the one its publisher lists: complete, not damaged and not swapped on the way to you. It does not prove that the publisher is honest. SHA-256 is the strong one. MD5 is fine for finding damage, but somebody skilled can make a different file with the same MD5, so trust SHA-256 when both are listed. Hugging Face and GitHub list SHA-256 only, Kiwix lists both, the map servers list MD5, the NOAA server gives an MD5 for the Coast Pilots, and OpenStax and the NOAA chart packs have none.')
     , @('Can I turn the animations off?', 'Yes. On the web page press Motion at the top. The choice is remembered. They also start switched off if Windows is set to show no animation effects. The streaks behind the list run faster when your downloads do.')
-    , @('What does removing a download delete?', 'Only its place in the queue. Files that are already there stay in the download folder until you delete them.')
+    , @('What does removing a download delete?', 'It asks you. You can take it out of the queue and keep what was fetched, or delete those files as well.')
+    , @('How do I use my models in llama.cpp?', 'Press llama.cpp (J), then Start llama.cpp. Its chat page opens in your browser with every GGUF model you have finished; choose one next to the message box. The app writes a list with the place of each model and keeps it up to date by itself, so nothing is moved or copied. Without the app open, run Send Models to llama.cpp.cmd or Start llama.cpp.cmd.')
+    , @('Why is a model not in the llama.cpp list?', 'llama.cpp opens GGUF files only. Original weights, picture and video models, add-ons, packed downloads and models with missing parts are left out. The llama.cpp screen names each one with the reason.')
+    , @('Why does llama.cpp not find my models by itself?', 'It only looks in one folder and one level below it. Your downloads are sorted deeper than that, so it needs the list that this app makes. With your own start command, add --models-preset and the path that the llama.cpp screen shows.')
+    , @('What are temporary files, and can I delete them?', 'The parts of downloads that are not complete yet. Press Temporary files (X) to look inside, continue or delete them. Whatever is deleted there also leaves the queue. If you delete them outside the app, it notices, takes the download out of the queue and tells you.')
+    , @('What do the marks in the second box mean?', 'The second box beside an item says what it is and what it needs. A green check mark means that the program or part is installed or downloaded. A yellow exclamation mark means that you still have to get it.')
 )
 
 #EXTRA#
@@ -5388,6 +5405,8 @@ $WorkerScript = {
         elseif ($JobMode -eq 'proxy') { Test-Proxy }
         elseif ($JobMode -eq 'whyslow') { Reset-Pause; $Shared.Result = @(Test-WhySlow $Shared.Extra) }
         elseif ($JobMode -eq 'peek') { Reset-Pause; Invoke-Peek $Shared }
+        elseif ($JobMode -eq 'llama') { Reset-Pause; Invoke-LlamaJob $Shared }
+        elseif ($JobMode -eq 'maker') { Reset-Pause; Invoke-Maker $Shared }
         elseif ($JobMode -eq 'pack') { Reset-Pause; foreach ($m in $list) { Compress-Download $m -Force:($script:Archive -eq 'always'); if ($Shared.Pause) { break } } }
         elseif ($JobMode -eq 'unpack') { Reset-Pause; foreach ($m in $list) { Expand-Download $m; if ($Shared.Pause) { break } } }
     }
@@ -5627,9 +5646,12 @@ function Update-Slots {
         $script:Packing.Name = $script:PackNames[0]
         $changed = $true
     }
+    if (Update-Temp) { $changed = $true }
+    $null = Update-Llama
     if (Update-Net) { $changed = $true }
     if (Update-Slow) { $changed = $true }
     Update-Peek
+    if ($script:Maker -or -not $script:MakerTodo.IsEmpty) { Update-Maker }
     if ($script:StartAt -and (Get-Date) -ge $script:StartAt) { $script:StartAt = $null; $changed = $true }
     if ($script:Going -and -not (Test-ProxyReady)) {
         $script:Going = $false; $changed = $true
@@ -5732,11 +5754,14 @@ function Stop-AllSlots([int]$Seconds = 12) {
     $script:Leaving = $true
     Stop-Meter
     if ($script:Refresher) { $script:Refresher.Shared.Closing = $true; $script:Refresher.Shared.Pause = $true; $null = $script:Refresher.Handle.AsyncWaitHandle.WaitOne(8000) }
-    foreach ($w in $script:Keeper, $script:Alerter, $script:Peeker) { if ($w) { $w.Shared.Closing = $true; $w.Shared.Pause = $true; $null = $w.Handle.AsyncWaitHandle.WaitOne(8000) } }
+    foreach ($w in $script:Keeper, $script:Alerter, $script:Peeker, $script:Maker, $script:LlamaWork) { if ($w) { $w.Shared.Closing = $true; $w.Shared.Pause = $true; $null = $w.Handle.AsyncWaitHandle.WaitOne(8000) } }
     if ($script:Packing) { $script:Packing.Shared.Closing = $true; $script:Packing.Shared.Pause = $true; $null = $script:Packing.Handle.AsyncWaitHandle.WaitOne(8000) }
     foreach ($s in $script:Slots.Values) { $s.Shared.Closing = $true; $s.Shared.Pause = $true }
     $until = (Get-Date).AddSeconds($Seconds)
     while (@($script:Slots.Values | Where-Object { -not $_.Handle.IsCompleted }).Count -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 100 }
+    # What was about to be deleted: its download has stopped now, so take it off the queue. Emptying the folder goes on at the next start.
+    foreach ($j in @($script:TempJobs | Where-Object { $_.Name -and $_.Step -eq 'stop' })) { $s = $script:Slots[$j.Name]; if ($s -and $s.Handle.IsCompleted) { Close-Worker $s; $script:Slots.Remove($j.Name) } }
+    if ($script:TempJobs.Count) { $null = Step-TempJobs }
     $script:ResumeNext = $script:Going
     $script:Going = $false
     Save-Queue $false
@@ -5752,15 +5777,27 @@ function Format-Left([double]$Seconds) {
 }
 
 # What the download manager shows. Sizes in bytes, Rate in bytes per second, Left in seconds (0 = not known).
+# What waits looks the same second after second, so its line is worked out again only when something about it changed.
+$script:ViewCache = @{}
 function Get-QueueView {
     $first = $true
+    $rules = "$($script:PeekDrive)|$($script:LimitMBps)"
+    if ($null -eq $script:Peek) { Import-Peek }
+    if ($script:ViewCache.Count -gt $script:Items.Count + 200) { $script:ViewCache.Clear() }
     if ($script:Packing) {
         $f = $script:Packing.Shared.Files['packing']
         [pscustomobject][ordered]@{ Name = $script:Packing.Name; No = 0; State = 'packing'; Note = "$($script:Packing.Shared.Status)"; Done = $(if ($f) { [long]$f.Have } else { 0L }); Total = $(if ($f) { [long]$f.Size } else { 0L }); Rate = 0.0; Left = 0.0; Files = @() }
     }
     foreach ($item in @($script:Items)) {
         $slot = $script:Slots[$item.Name]
-        $view = [ordered]@{ Name = $item.Name; No = $item.No; State = $item.State; Note = ''; Done = 0L; Total = 0L; Rate = 0.0; Left = 0.0; Files = @(); Dest = "$($item.Dest)"; Est = 0.0; EstLeft = 0.0; EstWhy = ''; Count = 0 }
+        if (-not $slot) {
+            $isNext = $first -and $script:Going -and $item.State -eq 'waiting'
+            $tmp = $null -ne $script:TempKnown -and $script:TempKnown.ContainsKey($item.Name)
+            $c = $script:ViewCache[$item.Name]
+            if ($c -and $c.State -eq $item.State -and $c.Next -eq $isNext -and $c.Tmp -eq $tmp -and $c.Rules -eq $rules -and $c.No -eq $item.No -and $c.Dest -eq $item.Dest -and $c.SlowAt -eq $item.SlowAt -and
+                [object]::ReferenceEquals($c.Have, $script:HaveInfo[$item.Name]) -and [object]::ReferenceEquals($c.Peek, $script:Peek[$item.Name])) { if ($isNext) { $first = $false }; $c.View; continue }
+        }
+        $view = [ordered]@{ Name = $item.Name; No = $item.No; State = $item.State; Note = ''; Done = 0L; Total = 0L; Rate = 0.0; Left = 0.0; Files = @(); Dest = "$($item.Dest)"; Est = 0.0; EstLeft = 0.0; EstWhy = ''; Count = 0; Tmp = (Test-HasTemp $item.Name) }
         if ($slot) {
             $s = $slot.Shared
             $finishing = Get-Finishing $s
@@ -5788,7 +5825,11 @@ function Get-QueueView {
             $e = Get-Estimate $item.Name; $view.Est = $e.Rate; $view.EstWhy = $e.Why
             if ($e.Rate -gt 0 -and $view.Total -gt $view.Done) { $view.EstLeft = ($view.Total - $view.Done) / $e.Rate }
             if ($item.SlowAt -and $item.State -eq 'waiting') { $view.Note = "was slow, $(Format-Size $item.SlowRate)/s" }
-            if ($item.State -eq 'waiting' -and $first -and $script:Going) { $view.State = 'next'; $first = $false }
+            if ($isNext) { $view.State = 'next'; $first = $false }
+            $done = [pscustomobject]$view
+            $script:ViewCache[$item.Name] = @{ State = $item.State; Next = $isNext; Tmp = $tmp; Rules = $rules; No = $item.No; Dest = $item.Dest; SlowAt = $item.SlowAt; Have = $have; Peek = $p; View = $done }
+            $done
+            continue
         }
         [pscustomobject]$view
     }
@@ -6109,6 +6150,8 @@ $WindowXaml = @'
             <Button x:Name="FolderButton" Content="Change Folder..."/>
             <Button x:Name="OpenButton" Content="Open Folder"/>
             <Button x:Name="TreeButton" Content="Organize into Folders... (B)" ToolTip="Sorts your downloads into Models, Software and Knowledge, with the sections of this list. You see the plan first."/>
+            <Button x:Name="LlamaButton" Content="llama.cpp... (J)" ToolTip="Gives llama.cpp the list of all your models, starts it and opens its chat page"/>
+            <Button x:Name="TempButton" Content="Temporary Files... (X)" ToolTip="What is in the folder for unfinished downloads. Look inside, delete, or continue."/>
             <ToggleButton x:Name="LogSwitch" Style="{StaticResource Switch}" Content="Status Log" IsChecked="True" Margin="0,12,0,2"/>
             <TextBlock Text="A coloured letter marks a Core pick." TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="11" Margin="0,8,0,0"/>
           </StackPanel>
@@ -6231,7 +6274,7 @@ $ManagerXaml = @'
       <Button x:Name="GroupPause" Content="Pause" Margin="0,2,8,2"/>
       <Button x:Name="GroupPlay" Content="Resume" Margin="0,2,8,2"/>
       <Button x:Name="GroupTop" Content="Move to the front" Margin="0,2,8,2"/>
-      <Button x:Name="GroupRemove" Content="Remove" Margin="0,2,8,2" ToolTip="Takes them out of the queue. What was fetched stays on the drive."/>
+      <Button x:Name="GroupRemove" Content="Remove" Margin="0,2,8,2" ToolTip="Takes them out of the queue. It asks whether to delete what was fetched as well."/>
     </WrapPanel>
     <ScrollViewer x:Name="RowScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <StackPanel x:Name="Rows"/>
@@ -6335,7 +6378,7 @@ function New-RowButton([string]$Text, [string]$Label, [string]$Name, [string]$Ac
     $b.Content = $Text; $b.ToolTip = $Label; $b.Tag = @($Name, $Action)
     $b.Margin = [System.Windows.Thickness]::new(6, 0, 0, 0); $b.MinWidth = 34
     [System.Windows.Automation.AutomationProperties]::SetName($b, "$Label, $Name")
-    $b.Add_Click({ $name, $action = $this.Tag; Invoke-QueueAction $action $name; Update-Manager })
+    $b.Add_Click({ $name, $action = $this.Tag; if ($action -eq 'remove') { Invoke-ManagerTool { Invoke-Remove @($name) $false } } else { Invoke-QueueAction $action $name }; Update-Manager })
     return $b
 }
 
@@ -6391,25 +6434,44 @@ $script:PartsOpen = [System.Collections.Generic.HashSet[string]]::new(); $script
 function Switch-Parts { $script:PartsAll = -not $script:PartsAll; $script:PartsOpen.Clear(); if ($script:PartsAll) { foreach ($i in $script:Items) { $null = $script:PartsOpen.Add($i.Name) } }; $script:PartsAt = [DateTime]::MinValue; Update-Manager }
 function Invoke-ManagerTool([scriptblock]$Do) { try { $t = & $Do; if ($t) { Add-Log "$t" } } catch { Show-Message $_.Exception.Message }; Update-Manager }
 
+# Puts the rows into this order and touches only those that are new, gone or in another place.
+function Set-RowOrder($Children, $Want) {
+    $same = [System.Collections.Generic.ReferenceEqualityComparer]::Instance
+    $keep = [System.Collections.Generic.HashSet[object]]::new([object[]]@($Want), $same); $here = [System.Collections.Generic.HashSet[object]]::new($same)
+    for ($i = $Children.Count - 1; $i -ge 0; $i--) { if ($keep.Contains($Children[$i])) { $null = $here.Add($Children[$i]) } else { $Children.RemoveAt($i) } }
+    for ($i = 0; $i -lt $Want.Count; $i++) {
+        $w = $Want[$i]
+        if ($i -lt $Children.Count -and [object]::ReferenceEquals($Children[$i], $w)) { continue }
+        # The one in between has moved away: take it out here, it comes back at its own place.
+        if ($i + 1 -lt $Children.Count -and [object]::ReferenceEquals($Children[$i + 1], $w)) { $null = $here.Remove($Children[$i]); $Children.RemoveAt($i); continue }
+        if ($here.Contains($w)) { $Children.Remove($w) } else { $null = $here.Add($w) }
+        $Children.Insert($i, $w)
+    }
+}
+$script:LastView = @()
 # Refreshes the numbers. Rows are only rebuilt when the list itself changed, so buttons keep the keyboard focus.
 function Update-Manager {
-    $view = @(Get-QueueView)
+    $view = @(Get-QueueView); $script:LastView = $view
     $script:UI.ManagerButton.Content = if ($view.Count) { "Download manager ($($view.Count))" } else { 'Download manager' }
     $script:UI.PauseButton.Content = if ($script:Going) { 'Pause All (P)' } else { 'Continue All (P)' }
     if (-not $script:Manager -or -not $script:Manager.IsVisible -or $script:RowDrag) { return }    # not under your hand while you drag
     $ui = $script:ManagerUI
-    $view = @($view | Where-Object { $_.State -in 'active', 'pausing' }) + @($view | Where-Object { $_.State -eq 'finishing' }) + @($view | Where-Object { $_.State -notin 'active', 'pausing', 'finishing' })
-    $down = @($view | Where-Object { $_.State -ne 'packing' })
-    $done = [double]($down | Measure-Object Done -Sum).Sum
-    $total = [double]($down | Measure-Object Total -Sum).Sum
-    $rate = [double]($down | Measure-Object Rate -Sum).Sum
+    # One pass, because this runs every second for the whole queue.
+    $runs = [System.Collections.Generic.List[object]]::new(); $ends = [System.Collections.Generic.List[object]]::new(); $rests = [System.Collections.Generic.List[object]]::new()
+    $done = 0.0; $total = 0.0; $rate = 0.0; $packs = 0
+    foreach ($v in $view) {
+        if ($v.State -in 'active', 'pausing') { $runs.Add($v) } elseif ($v.State -eq 'finishing') { $ends.Add($v) } else { $rests.Add($v) }
+        if ($v.State -eq 'packing') { $packs++ } else { $done += $v.Done; $total += $v.Total; $rate += $v.Rate }
+    }
+    $view = @($runs) + @($ends) + @($rests)
+    $queued = $view.Count - $packs
     $ui.AllButton.Content = if ($script:Going) { 'Pause all' } else { 'Start all' }
-    $ui.AllButton.IsEnabled = [bool]$down.Count
+    $ui.AllButton.IsEnabled = [bool]$queued
     $rest = Get-RestAction
     $ui.RestButton.Content = if ($rest -eq 'playrest') { 'Continue the rest' } else { 'Pause the rest' }
     $ui.RestButton.IsEnabled = [bool]$rest
     $ui.TotalText.Text = if (-not $view.Count) { 'The queue is empty. Tick something in the list and press Download Selected.' } else {
-        $text = "$(@($down | Where-Object { $_.State -in 'active', 'pausing' }).Count) running, $(if ($n = @($down | Where-Object { $_.State -eq 'finishing' }).Count) { "$n finishing, " })$(@($down | Where-Object { $_.State -notin 'active', 'pausing', 'finishing' }).Count) in the queue.  $(Format-Size ([long]$done)) of $(Format-Size ([long]$total))"
+        $text = "$($runs.Count) running, $(if ($ends.Count) { "$($ends.Count) finishing, " })$($rests.Count - $packs) in the queue.  $(Format-Size ([long]$done)) of $(Format-Size ([long]$total))"
         if ($rate -gt 0) { $text += ",  $(Format-Size ([long]$rate))/s,  $(Format-Left (($total - $done) / $rate))" }
         $lines = @(Get-NetLines); if ($lines.Count) { $text += "  $($lines -join ' ')" }
         $peek = Get-PeekText (Get-PeekView $view); if ($peek) { $text += "  $peek" }
@@ -6418,39 +6480,46 @@ function Update-Manager {
     $ui.EstButton.Content = if ($script:PeekAll) { "Stop the test ($($script:PeekDone) of $($script:PeekAll))" } else { 'Estimate speeds' }
     $ui.SizeButton.Content = "Sort by size: $(if ($script:SizeDown) { 'largest' } else { 'smallest' }) first"
     $ui.FilesButton.Content = if ($script:PartsAll) { 'Hide all files' } else { 'Show all files' }
-    foreach ($b in 'EstButton', 'SizeButton', 'FastButton', 'FilesButton') { $ui[$b].IsEnabled = [bool]$down.Count }
+    foreach ($b in 'EstButton', 'SizeButton', 'FastButton', 'FilesButton') { $ui[$b].IsEnabled = [bool]$queued }
     $partsDue = ([DateTime]::UtcNow - $script:PartsAt).TotalSeconds -ge 2; if ($partsDue) { $script:PartsAt = [DateTime]::UtcNow }
     $ui.TotalBar.Value = if ($total -gt 0) { 100 * $done / $total } else { 0 }
     $over = @($script:Finished | Select-Object -First 12)
-    $order = (@($view | ForEach-Object { "$($_.Name)|$($_.State -eq 'packing')" }) + @($over | ForEach-Object { "done $($_.Name) $($_.At)" })) -join "`n"
+    $order = @(foreach ($v in $view) { if ($v.State -eq 'packing') { "$($v.Name)|packing" } else { $v.Name } }; foreach ($f in $over) { "done $($f.Name) $($f.At)" }) -join "`n"
     if ($order -ne $script:ManagerOrder) {
         $script:ManagerOrder = $order
-        $ui.Rows.Children.Clear()
-        $script:ManagerRows = @{}
-        foreach ($v in $view) { $row = New-ManagerRow $v; $script:ManagerRows[$v.Name] = $row; $null = $ui.Rows.Children.Add($row.Box) }
+        # Rows that are there already are kept and only change place: making hundreds of new ones takes seconds.
+        $old = $script:ManagerRows; $script:ManagerRows = @{}; $want = [System.Collections.Generic.List[object]]::new()
+        foreach ($v in $view) {
+            $row = $old[$v.Name]; $pack = $v.State -eq 'packing'
+            if (-not $row -or $row.Pack -ne $pack) { $row = New-ManagerRow $v; $row.Pack = $pack; $row.Last = $null }
+            $script:ManagerRows[$v.Name] = $row; $want.Add($row.Box)
+        }
         if ($over.Count) {
             $head = New-Text 'Finished in this session' '' 13.5; $head.FontWeight = 'SemiBold'; $head.Margin = [System.Windows.Thickness]::new(0, 8, 0, 6)
-            $null = $ui.Rows.Children.Add($head)
+            $want.Add($head)
             foreach ($f in $over) {
                 $line = [System.Windows.Controls.StackPanel]::new(); $line.Margin = [System.Windows.Thickness]::new(0, 0, 6, 4)
                 $null = $line.Children.Add((New-Text "$($f.At.ToString('HH:mm'))  $($f.Name)$(if ($f.Result -ne 'ok') { ' (skipped)' } elseif ($f.Size) { ", $(Format-Size $f.Size)" })" 'Muted'))
                 if ($f.Result -eq 'ok') { Add-RowMenu $line $f.Name; $line.ToolTip = 'Right click to move it' }
-                $null = $ui.Rows.Children.Add($line)
+                $want.Add($line)
             }
         }
+        Set-RowOrder $ui.Rows.Children $want
     }
     foreach ($v in $view) {
         $row = $script:ManagerRows[$v.Name]
+        $open = $script:PartsOpen.Contains($v.Name); $tight = $script:NoRoom.Contains($v.Name)
+        if ([object]::ReferenceEquals($row.Last, $v) -and $row.Tight -eq $tight -and $row.Open -eq $open -and (-not $open -or $row.PartsDone)) { continue }    # nothing new about this one
+        $row.Last = $v; $row.Tight = $tight; $row.Open = $open
         $on = $v.State -in 'active', 'finishing', 'waiting', 'next'
         $row.Toggle.Content = if ($on) { [string][char]0x23F8 } else { [string][char]0x25B6 }
         $row.Toggle.Tag = @($v.Name, $(if ($on) { 'pause' } else { 'play' }))
         $row.Toggle.ToolTip = if ($on) { 'Pause this download' } else { 'Continue this download' }
         $row.Toggle.IsEnabled = $v.State -ne 'pausing'
         if ($row.Grip) { $row.Grip.Visibility = $row.Top.Visibility = if ($v.State -in 'active', 'finishing', 'pausing') { 'Collapsed' } else { 'Visible' } }    # only what waits has a place
-        $row.State.Text = "$(if ($script:NoRoom.Contains($v.Name)) { 'Will not fit on the drive. ' })$(if ($v.State -eq 'finishing' -and $v.Note) { $v.Note } else { "$($StateWords[$v.State])$(if ($v.Note -like 'was slow*') { ", $($v.Note)" })" })$(if ($v.Dest) { ". Goes to $($v.Dest)" })"
+        $row.State.Text = "$(if ($tight) { 'Will not fit on the drive. ' })$(if ($v.State -eq 'finishing' -and $v.Note) { $v.Note } else { "$($StateWords[$v.State])$(if ($v.Note -like 'was slow*') { ", $($v.Note)" })" })$(if ($v.Dest) { ". Goes to $($v.Dest)" })"
         $row.Bar.Value = Get-Percent $v
         $row.Numbers.Text = Get-ViewText $v
-        $open = $script:PartsOpen.Contains($v.Name)
         $row.More.Content = if ($open) { 'Hide files' } elseif ($v.Count) { "Show files ($($v.Count))" } else { 'Show files' }
         $row.Scroll.Visibility = if ($open) { 'Visible' } else { 'Collapsed' }
         if ($open -and ($partsDue -or -not $row.Parts.Text)) { if (-not $row.PartsDone -or $v.State -in 'active', 'finishing', 'pausing') { $p = Get-ItemFiles $v.Name; $row.PartsDone = [bool]$p.known; $t = Get-PartsText $p; if ($row.Parts.Text -ne $t) { $row.Parts.Text = $t } } }
@@ -6695,6 +6764,8 @@ function Update-ProxyText {
     $script:UI.ProxyText.Text = if (-not $script:Proxy) { 'No proxy: sites see your own address.' } elseif (Test-ProxyReady) { "Sites see $($script:Proxy -replace '//[^@/]+@', '//')" } else { 'The proxy needs its login again.' }
 }
 
+# A click on a card shows the new number at once. The boxes of the categories and the room on the drives follow with the clock.
+$script:CountDue = $false
 function Get-CheckedModels {
     foreach ($card in $script:Cards) { if ($card.IsChecked) { $ByNo[[int]$card.Tag] } }
 }
@@ -6736,7 +6807,7 @@ $script:Bulk = $false
 
 # Red when something will not fit, otherwise quiet
 function Show-Room([switch]$Now) {
-    if (-not $Now -and $script:RoomAt -and ([DateTime]::UtcNow - $script:RoomAt).TotalSeconds -lt 5) { return }
+    if (-not $Now -and $script:RoomAt -and ([DateTime]::UtcNow - $script:RoomAt).TotalSeconds -lt 15) { return }    # sooner when the queue changes
     $script:RoomAt = [DateTime]::UtcNow
     $ticked = @(Get-CheckedModels)
     $room = Get-Room $ticked
@@ -6755,12 +6826,11 @@ $script:NoRoom = [System.Collections.Generic.HashSet[string]]::new()
 
 function Update-Count {
     if ($script:Bulk) { return }
-    Update-GroupBoxes
     $checked = @(Get-CheckedModels)
     $gb = 0.0
     foreach ($m in $checked) { if ($m.GB -ne '-') { $gb += [double]$m.GB } }
     $script:UI.CountText.Text = 'Selected: {0}  (about {1:N1} GB)' -f $checked.Count, $gb
-    Show-Room -Now
+    $script:CountDue = $true
 }
 
 function Update-View {
@@ -6856,6 +6926,7 @@ function Set-GroupOpen($Header, [bool]$Open) {
 }
 
 # DONE / PARTIAL labels on the cards
+$script:MarkState = @{}    # what each card shows now, so that only cards that changed are painted
 function Update-Marks {
     Update-HaveInfo
     $script:Have = @{}
@@ -6865,9 +6936,13 @@ function Update-Marks {
         $label = $script:Marks[[int]$card.Tag]
         $name = $ByNo[[int]$card.Tag].Name
         $sign = $script:Signs[[int]$card.Tag]
+        $here = $script:Have[$name]; $flag = Get-Flag $ByNo[[int]$card.Tag]
+        $now = "$here|$($script:Queued.Contains($name))|$($script:Away[$name])|$($flag.state)$(if ($here) { "|$($script:HaveInfo[$name].Packed)|$([bool]$script:Copies[$name])" })"
+        $was = $script:MarkState[[int]$card.Tag]
+        if ($was -and $was.Text -eq $now -and [object]::ReferenceEquals($was.Label, $label)) { continue }
+        $script:MarkState[[int]$card.Tag] = @{ Text = $now; Label = $label }
         $look = if ("$($script:Have[$name])" -eq 'complete') { @([char]0x2713, 'Good', 'You have this one') } elseif ($script:Queued.Contains($name)) { @([char]0x2193, 'Accent', 'In the download manager') } elseif ($script:Have.ContainsKey($name)) { @([char]0x2026, 'Warn', 'Part downloaded') } elseif ($script:Away[$name]) { @([char]0x2713, 'Muted', 'On a drive that is not connected') } else { $null }
         if ($look) { $sign.Child.Text = "$($look[0])"; $sign.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, $look[1]); $sign.ToolTip = $look[2]; $sign.Visibility = 'Visible' } else { $sign.Visibility = 'Collapsed' }
-        $flag = Get-Flag $ByNo[[int]$card.Tag]
         if (-not $script:Have.ContainsKey($name)) {
             if ($script:Away[$name]) { $label.Text = "ON $($script:Away[$name]), NOT CONNECTED".ToUpper(); $label.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Muted'); $label.Visibility = 'Visible'; continue }
             if (-not $flag) { $label.Visibility = 'Collapsed'; continue }
@@ -6945,7 +7020,7 @@ function Update-Cards {
     foreach ($card in $script:Cards) {
         $m = $ByNo[[int]$card.Tag]
         $script:Details[$m.No].Text = Get-DetailText $m
-        $card.ToolTip = Get-CardTip $m
+        Set-CardTip $card
         Set-CardColor $card $script:Titles[$m.No] $m
     }
     Set-Order
@@ -7069,7 +7144,7 @@ function New-CardGroup([string]$categoryName) {
         $card.Style = $script:Window.FindResource('ModelCard')
         $card.Content = $row
         $card.Tag = $m.No
-        $card.ToolTip = Get-CardTip $m
+        Set-CardTip $card
         Set-CardColor $card $title $m
         [System.Windows.Automation.AutomationProperties]::SetName($card, $m.Name)
         $card.Add_Checked({ Update-Count })
@@ -7242,6 +7317,8 @@ function Show-Window {
 
     $script:UI.FolderButton.Add_Click({ Show-Folders })
     $script:UI.TreeButton.Add_Click({ Show-Tree })
+    $script:UI.TempButton.Add_Click({ Show-Temp })
+    $script:UI.LlamaButton.Add_Click({ Show-Llama })
     $script:UI.OpenButton.Add_Click({ Invoke-Item -LiteralPath $script:Root })
     $script:UI.TokenButton.Add_Click({
             $typed = Show-InputDialog 'Paste your Hugging Face token. It is kept in memory only, never saved.' $true
@@ -7300,6 +7377,8 @@ function Show-Window {
                     'M' { Invoke-Button 'SumButton' }
                     'K' { Invoke-Button 'ArchiveButton' }
                     'B' { Invoke-Button 'TreeButton' }
+                    'X' { Show-Temp }
+                    'J' { Show-Llama }
                     'N' { Invoke-Button 'LinkButton' }
                     'W' { Invoke-Button 'RemoteButton' }
                     'G' { Invoke-Button 'HwButton' }
@@ -7323,7 +7402,7 @@ function Show-Window {
     $timer.Interval = [TimeSpan]::FromMilliseconds(200)
     $timer.Add_Tick({
             if ($script:Asking) { return }    # a question is on screen
-            $script:Asking = $true
+            $script:Asking = $true; $clock = [System.Diagnostics.Stopwatch]::StartNew(); $script:TickAsked = $false; $part = 'log'
             try {
                 Read-LogQueue
                 if ($script:Job) {
@@ -7331,37 +7410,47 @@ function Show-Window {
                     $script:UI.Progress.Value = $script:Shared.Percent
                     if ($script:Job.Handle.IsCompleted) { Complete-Job }
                 }
-                if (Update-Slots) { Update-Marks; $script:RoomAt = $null; Update-Manager }
-                if (Get-PendingAsk) { Resolve-Ask }
+                $part = 'queue'
+                if (Update-Slots) { $part = 'marks'; Update-Marks; $script:RoomAt = $null; $part = 'manager'; Update-Manager }
+                if ($script:CountDue) { $script:CountDue = $false; Update-GroupBoxes; Show-Room -Now }
+                if (Get-PendingAsk) { $script:TickAsked = $true; Resolve-Ask }
+                $part = 'other'
                 if ($script:LinkMine -and $script:LinkView -and $script:LinkView.state -ne 'busy') { Show-LinkChoice }
                 if ($script:SyncWindow) { $script:SyncWindow = $false; Sync-Window }
                 $script:TickNo++
                 if ($script:TickNo % 5 -eq 0) {    # once a second
                     if (Test-ShowAsked) { if ($script:Window.WindowState -eq 'Minimized') { $script:Window.WindowState = 'Normal' }; $null = $script:Window.Activate() }
                     Update-OptNow
-                    Show-Room
-                    Update-Manager
-                    Update-MeterPanel
+                    $part = 'room'; Show-Room
+                    $part = 'manager'; Update-Manager
+                    $part = 'refresh'; Update-MeterPanel
                     if (Update-Keeper) { Update-Marks }
+                    Update-TempNews
+                    Update-LlamaNews
+                    Update-OpenTip
                     Update-Alerts
                     if (Update-Refresher) { $script:ListVersion++; $script:SeenVersion = $script:ListVersion; Add-LinkCards; Add-FoundCards; Add-TrendCards; Update-Cards; Set-Order; Update-Marks; Update-View }
                     $script:UI.RefreshText.Text = if ($script:Refresher -and $script:Refresher.Shared.Status) { "$($script:Refresher.Shared.Status)" } else { Get-RefreshText }
                     if (-not $script:Job -and $script:Slots.Count) {
-                        $v = Get-QueueView | Where-Object { $_.State -in 'active', 'pausing', 'finishing' } | Sort-Object { $_.State -eq 'finishing' } | Select-Object -First 1
+                        $v = $script:LastView | Where-Object { $_.State -in 'active', 'pausing', 'finishing' } | Sort-Object { $_.State -eq 'finishing' } | Select-Object -First 1
                         if ($v) { $script:UI.StatusText.Text = "$($v.Name)   $(Get-ViewText $v)"; $script:UI.Progress.Value = Get-Percent $v }
                     }
                 }
             }
             catch { Add-Log "WARNING: $($_.Exception.Message)" }
-            finally { $script:Asking = $false }
+            finally {
+                $script:Asking = $false
+                # While this runs the window cannot answer a click. When that takes long, it is noted where, at most once in five minutes.
+                if ($clock.ElapsedMilliseconds -gt 700 -and -not $script:TickAsked -and ([DateTime]::UtcNow - $script:SlowTickAt).TotalMinutes -ge 5) { $script:SlowTickAt = [DateTime]::UtcNow; Write-Start "The window was busy for $([math]::Round($clock.Elapsed.TotalSeconds, 1)) seconds ($part), with $($script:Items.Count) in the queue." }
+            }
         })
-    $script:TickNo = 0
+    $script:TickNo = 0; $script:SlowTickAt = [DateTime]::MinValue
     $timer.Start()
     $script:RemoteTimer = [System.Windows.Threading.DispatcherTimer]::new()
     $script:RemoteTimer.Interval = [TimeSpan]::FromMilliseconds(100)
     $script:RemoteTimer.Add_Tick({ try { Update-WindowRemote } catch { Add-Log "WARNING: $($_.Exception.Message)" } })
     $script:RemoteTimer.Start()
-    $script:Window.Add_ContentRendered({ if (-not $script:Shown) { $script:Shown = $true; Write-Start 'Ready. Keep this black window open.'; if ($script:Going) { Show-Manager }; if ($script:FoldersDue) { Show-Folders } } })
+    $script:Window.Add_ContentRendered({ if (-not $script:Shown) { $script:Shown = $true; Write-Start 'Ready. Keep this black window open.'; if ($script:Going) { Show-Manager }; if ($script:FoldersDue) { Show-Folders }; if ($script:TempDue) { try { Show-Temp -Ask } catch { Add-Log "WARNING: $($_.Exception.Message)" } } } })
 
     $script:Window.Add_Closing({
             Write-Start 'Closing. It stops the downloads first, which can take half a minute.'
@@ -7604,7 +7693,8 @@ function Get-WebState([long]$Since) {
         remote = [ordered]@{ on = $script:RemoteOn; state = $script:Remote.State; you = $script:Caller; name = "$($script:Phone.name)"; push = [bool]$script:Phone.sub }
         queue = $queueNow; peek = $peek; finished = @($script:Finished | Select-Object -First 12 | ForEach-Object { @{ name = $_.Name; size = $_.Size; result = $_.Result; at = $_.At.ToString('HH:mm') } })
         check = $script:LastCheck; listed = $script:LastListed
-        tree = @{ no = $script:TreeNo; note = $script:TreeNote }; foldersDue = $script:FoldersDue; temp = $script:Temp; roots = @(Get-Roots)
+        llama = (Get-LlamaState)
+        tree = @{ no = $script:TreeNo; note = $script:TreeNote }; foldersDue = $script:FoldersDue; tempDue = $script:TempDue; tempGone = @($script:TempGone | ForEach-Object { $_.Name }); tempNote = @{ no = $script:TempNo; text = $script:TempNote; busy = @($script:TempJobs | Where-Object { -not $_.Quiet }).Count }; temp = $script:Temp; roots = @(Get-Roots)
         away = $script:Away; copies = @($script:Copies.Keys); keeper = $(if ($script:Keeper) { "$($script:Keeper.Shared.Status)" } else { '' })
         have = $have; log = $lines; logNext = $script:LogStart + $script:WebLog.Count
         trend = $(if ($script:Trend) { @{ date = "$($script:Trend.date)"; ollama = @($script:Trend.ollama) } } else { $null }); stats = $script:StatsDate; token = [bool]$script:Shared.Token; proxy = $script:Proxy -replace '//[^@/]+@', '//'; proxyReady = Test-ProxyReady
@@ -7647,6 +7737,8 @@ function Invoke-WebAction($In) {
         'foldersok' { $script:FoldersDue = $false; return '' }
         'dest' { return (Set-ItemDest "$($In.name)" "$($In.value)") }
         { $_ -in 'organize', 'flatten' } { return (Start-Organize $op ([bool]$In.own) ([bool]$In.new)) }
+        'llama' { $null = Request-Llama "$($In.act)"; return '' }
+        'temp' { return (Invoke-TempAction "$($In.act)" $In) }
         'opendest' { $f = Find-ModelFolder "$($In.name)"; if (-not $f) { throw 'Nothing is there yet.' }; Invoke-Item -LiteralPath $f; return '' }
         'archive' { return (Invoke-ArchiveAction "$($In.act)" "$($In.value)" $names) }
         'stopjob' { if ($script:Job) { $script:Shared.Pause = $true }; return '' }
@@ -7734,6 +7826,9 @@ function Invoke-WebRequestHandler($Client, [string]$Key, [int]$WebPort) {
         if ($request.Method -eq 'GET' -and $path -eq '/api/state') { $since = 0L; if ($query -match '^since=(\d{1,15})$') { $since = [long]$Matches[1] }; Send-Json $Client (Get-WebState $since); return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/folders') { Send-Json $Client (Get-FolderChoices); return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/organize') { Send-Json $Client (Get-TreeView); return }
+        if ($request.Method -eq 'POST' -and $path -eq '/api/about') { $m = $ByNo[[int](($request.Body | ConvertFrom-Json).no)]; if (-not $m) { throw 'That entry is not in the list any more.' }; Send-Json $Client (Get-AboutView $m); return }
+        if ($request.Method -eq 'POST' -and $path -eq '/api/llama') { $v = Get-LlamaView; $v.text = Get-LlamaText $v; Send-Json $Client $v; return }
+        if ($request.Method -eq 'POST' -and $path -eq '/api/temp') { $in = $request.Body | ConvertFrom-Json; Send-Json $Client $(if ($in.name) { Get-TempFolder "$($in.temp)" "$($in.name)" "$($in.sub)" } else { Get-TempView }); return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/archive') { Send-Json $Client (Get-ArchiveView); return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/files') { Send-Json $Client @{ downloads = @(Get-CheckFiles) }; return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/options') { Send-Json $Client (Get-OptionsView); return }
@@ -7892,6 +7987,15 @@ if ($Refresh) {
     return
 }
 
+if ($Llama) {
+    $config = Read-Config; Use-Config $config
+    $script:Root = if ($Root) { $Root } elseif ($config.Root) { "$($config.Root)" } else { Join-Path $HOME 'AI-Models' }
+    $script:Shared = New-Shared
+    if (-not [IO.Directory]::Exists($script:Root)) { Write-Warning "Your download folder $($script:Root) is not there right now. Nothing was changed."; exit 1 }
+    try { Invoke-LlamaCommand $Llama } catch { Write-Warning $_.Exception.Message; exit 1 }
+    return
+}
+
 # Lost if the elevated copy closes at once, so keep its window open long enough to read what went wrong.
 if ($Elevated) { trap { Write-Warning "$($_.Exception.Message)"; Write-Warning "$($_.ScriptStackTrace)"; $null = Microsoft.PowerShell.Utility\Read-Host 'Press Enter to close'; break } }
 if ($IsWindows -and -not $NoAdmin -and -not $Elevated -and -not (Test-Admin)) { Write-Start 'Asking Windows for administrator rights. Look for its question, it can be behind other windows.'; if (Start-Elevated) { Write-Start 'It goes on in a new window.'; return } }
@@ -7938,6 +8042,8 @@ if ($useWindow -or $Web) {
         if ($script:StartState -eq 'other') { Write-Start 'The other copy could not be closed. Restart Windows, then open it again.'; Start-Sleep 8; return }
     }
     $script:FoldersDue = $script:AskFolders -or [bool]$script:LostRoot
+    if (@(Get-Temps).Count) { Write-Start "Looking through the temporary folder $(@(Get-Temps) -join ', ')." }
+    try { $look = Start-TempLook; if ($look) { Write-Start $look; $script:Shared.Log.Enqueue($look) } } catch { Write-Start "It could not be looked through: $($_.Exception.Message)" }
     if ($script:LostRoot) { $script:Shared.Log.Enqueue("WARNING: Your folder $($script:LostRoot) is not available, so nothing continues by itself. Using $($script:Root) for now. Network drives need their full \\server\share name in administrator mode.") }
     elseif ($script:StartState -eq 'crashed' -or $Recover) {
         $script:Going = $true

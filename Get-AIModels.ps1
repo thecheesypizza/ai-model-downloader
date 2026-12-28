@@ -27,6 +27,7 @@ param(
     [switch]$Elevated,  # set by the script itself when it restarts as administrator
     [int]$Port = 8765,  # first port to try for the web page
     [switch]$Refresh,   # only refresh the list and end (what the Windows task runs)
+    [ValidateSet('', 'update', 'start', 'stop', 'get')][string]$Llama = '',  # give all finished models to llama.cpp, or start it, and end
     [switch]$Engine     # load the functions only (used by the window's background worker)
 )
 
@@ -36,11 +37,11 @@ $ProgressPreference = 'SilentlyContinue'
 # What happens while it starts and closes: in the black window, and in Startup log.txt next to the program. Not in the background workers.
 $StartLog = Join-Path (Split-Path -Parent $PSCommandPath) 'Startup log.txt'
 function Write-Start([string]$Text) {
-    if ($Engine -or $Refresh) { return }
+    if ($Engine -or $Refresh -or $Llama) { return }
     Write-Host "$(Get-Date -Format 'HH:mm:ss')  $Text" -ForegroundColor DarkGray
     try { [IO.File]::AppendAllText($StartLog, "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss.f')  $PID$(if ($Elevated) { ' admin' })  $Text`r`n") } catch { Write-Verbose 'No startup log.' }
 }
-if (-not $Engine -and -not $Refresh) {
+if (-not $Engine -and -not $Refresh -and -not $Llama) {
     try { if ([IO.File]::Exists($StartLog) -and [IO.FileInfo]::new($StartLog).Length -gt 200KB) { [IO.File]::Delete($StartLog) } } catch { Write-Verbose 'Startup log kept.' }
     Write-Start "Starting. Windows needed $([math]::Round(([DateTime]::Now - [System.Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds, 1)) seconds to load the program."
 }
@@ -1840,9 +1841,16 @@ function Save-Manifest([string]$Folder, $Manifest) {
 # The size as the folder knows it. Get-Length opens the file, and then a virus scanner can read all of it first: seconds for each
 # installer, minutes for a whole archive. Opening is only needed while something is still writing to it.
 function Get-ListedLength([string]$Path) { $i = [IO.FileInfo]::new($Path); if ($i.Exists) { $i.Length } else { 0L } }
+# What is complete does not change any more. So its record is read once, and after that only when the file has another date or
+# size. With hundreds of downloads this is the difference between a glance and seconds, in which the window cannot answer a click.
+$script:DirCache = @{}
+function Get-RecordStamp([string]$Folder) { $i = [IO.FileInfo]::new((Join-Path $Folder $ManifestName)); if ($i.Exists) { "$($i.LastWriteTimeUtc.Ticks)|$($i.Length)" } else { '' } }
 function Get-Downloads {
     $seen = @{}
     foreach ($dir in @(foreach ($r in @(Get-Roots) + @(Get-Temps)) { Get-ItemDirs $r })) {
+        $stamp = Get-RecordStamp $dir
+        $known = $script:DirCache[$dir]
+        if ($known -and $known.Stamp -eq $stamp) { if (-not $seen[$known.Row.Name]) { $seen[$known.Row.Name] = $true; $known.Row }; continue }
         $man = Read-Manifest $dir
         if (-not $man -or $seen["$($man.name)"]) { continue }
         $seen["$($man.name)"] = $true
@@ -1861,7 +1869,9 @@ function Get-Downloads {
         }
         # aria2 and hfdownloader keep pieces, so the number noted at the pause is the true one.
         if ($man.status -ne 'complete' -and [long]$man.downloaded -gt 0) { $have = [long]$man.downloaded }
-        [pscustomobject]@{ Name = $man.name; Status = $(if ($man.status -eq 'complete' -and (Test-InTemp $dir)) { 'moving' } else { $man.status }); Have = $have; Total = $total; Folder = $dir; Packed = $false }
+        $row = [pscustomobject]@{ Name = $man.name; Status = $(if ($man.status -eq 'complete' -and (Test-InTemp $dir)) { 'moving' } else { $man.status }); Have = $have; Total = $total; Folder = $dir; Packed = $false }
+        if ($row.Status -eq 'complete' -and $stamp) { $script:DirCache[$dir] = @{ Stamp = $stamp; Row = $row } } else { $script:DirCache.Remove($dir) }
+        $row
     }
 }
 
@@ -4455,7 +4465,7 @@ function Update-Everything([switch]$OnlyWhenDue) {
         if ($OnlyWhenDue -and -not (Test-RefreshDue)) { return }
         $script:NewFound = 0; $script:FreshFlags = @()
         $problems = @()
-        foreach ($step in @{ Name = 'new models'; Do = { Find-NewModels } }, @{ Name = 'trending'; Do = { Update-Trending } }, @{ Name = 'download counts'; Do = { Update-Stats } }, @{ Name = 'comparison with the sources'; Do = { Import-Trending; Update-Watch } }, @{ Name = 'descriptions and licences'; Do = { Update-About } }) {
+        foreach ($step in @{ Name = 'new models'; Do = { Find-NewModels } }, @{ Name = 'trending'; Do = { Update-Trending } }, @{ Name = 'download counts'; Do = { Update-Stats } }, @{ Name = 'comparison with the sources'; Do = { Import-Trending; Update-Watch } }, @{ Name = 'descriptions and licences'; Do = { Update-About } }, @{ Name = 'what new entries are'; Do = { Update-FoundAbout } }) {
             if (Test-Pause) { Write-Host 'Refresh stopped. It is tried again later.'; return }
             try { & $step.Do } catch { $problems += $step.Name; Write-Warning "Refreshing $($step.Name) did not work: $($_.Exception.Message)" }
         }
@@ -5166,6 +5176,8 @@ $Shortcuts = @(
     , @('M', 'Verify a file against an MD5 / SHA checksum')
     , @('K', 'Archive tools: planner, drives, health, rules, trials, alerts')
     , @('B', 'Organize my downloads into folders like the list')
+    , @('X', 'Temporary files: look inside, delete, or continue')
+    , @('J', 'llama.cpp: give it all your models, and start it')
     , @('N', 'Add a download by its link')
     , @('W', 'Phone remote: control the downloads from your phone')
     , @('E', 'Open or close all categories')
@@ -5231,7 +5243,12 @@ $Faq = @(
     , @('How do I verify a file after a download?', 'Press Verify a file (M). Pick the downloaded file, or any other file on this PC. The checksums its publisher lists appear; pick one, or paste one from a website. Press Verify this file and compare: yours and the listed one are shown one above the other, with a clear match or no match.')
     , @('What does a matching checksum prove?', 'That your file is exactly the one its publisher lists: complete, not damaged and not swapped on the way to you. It does not prove that the publisher is honest. SHA-256 is the strong one. MD5 is fine for finding damage, but somebody skilled can make a different file with the same MD5, so trust SHA-256 when both are listed. Hugging Face and GitHub list SHA-256 only, Kiwix lists both, the map servers list MD5, the NOAA server gives an MD5 for the Coast Pilots, and OpenStax and the NOAA chart packs have none.')
     , @('Can I turn the animations off?', 'Yes. On the web page press Motion at the top. The choice is remembered. They also start switched off if Windows is set to show no animation effects. The streaks behind the list run faster when your downloads do.')
-    , @('What does removing a download delete?', 'Only its place in the queue. Files that are already there stay in the download folder until you delete them.')
+    , @('What does removing a download delete?', 'It asks you. You can take it out of the queue and keep what was fetched, or delete those files as well.')
+    , @('How do I use my models in llama.cpp?', 'Press llama.cpp (J), then Start llama.cpp. Its chat page opens in your browser with every GGUF model you have finished; choose one next to the message box. The app writes a list with the place of each model and keeps it up to date by itself, so nothing is moved or copied. Without the app open, run Send Models to llama.cpp.cmd or Start llama.cpp.cmd.')
+    , @('Why is a model not in the llama.cpp list?', 'llama.cpp opens GGUF files only. Original weights, picture and video models, add-ons, packed downloads and models with missing parts are left out. The llama.cpp screen names each one with the reason.')
+    , @('Why does llama.cpp not find my models by itself?', 'It only looks in one folder and one level below it. Your downloads are sorted deeper than that, so it needs the list that this app makes. With your own start command, add --models-preset and the path that the llama.cpp screen shows.')
+    , @('What are temporary files, and can I delete them?', 'The parts of downloads that are not complete yet. Press Temporary files (X) to look inside, continue or delete them. Whatever is deleted there also leaves the queue. If you delete them outside the app, it notices, takes the download out of the queue and tells you.')
+    , @('What do the marks in the second box mean?', 'The second box beside an item says what it is and what it needs. A green check mark means that the program or part is installed or downloaded. A yellow exclamation mark means that you still have to get it.')
 )
 
 # ============================================================ the archive tools ============================================================
@@ -5930,33 +5947,11 @@ $script:Tries = @{}
 $TryText = @{ quick = 'Explain in a few sentences why the sky is blue.'; story = 'Write a short story about a lighthouse keeper who finds a message in a bottle.'; code = 'Write a Python function that returns the n-th prime number, with a short example.'; reason = 'A boat covers 24 miles downstream in 2 hours and returns in 3 hours. What are the speed of the boat in still water and the speed of the current? Show your steps.' }
 function Import-Tries { $script:Tries = @{}; if ([IO.File]::Exists($TriesPath)) { try { $script:Tries = [IO.File]::ReadAllText($TriesPath) | ConvertFrom-Json -AsHashtable } catch { $script:Tries = @{} } } }
 function Get-LlamaServer {
-    $dir = Join-Path $ToolDir 'llama'
-    $exe = if ($IsWindows) { 'llama-server.exe' } else { 'llama-server' }
-    $here = Get-ChildItem -LiteralPath $dir -Recurse -File -Filter $exe -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($here) { return $here.FullName }
-    $found = Get-Command -Name $exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($found) { return $found.Source }
+    $here = Select-Llama; if ($here) { return $here.path }
     if (-not $IsWindows) { Write-Warning 'llama.cpp was not found. Install it with your package manager.'; return }
-    # The Vulkan build runs on AMD, NVIDIA and Intel cards alike.
-    # The Windows files are in the numbered builds, not in the newest finished release.
-    $release = $null; $asset = $null
-    foreach ($r in Invoke-RestMethod -Uri 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15' -Headers @{ 'User-Agent' = 'ai-model-downloader' } -TimeoutSec 60 | ForEach-Object { $_ }) {
-        $asset = $r.assets | Where-Object { $_.name -match '^llama-.*bin-win-vulkan-x64\.zip$' } | Select-Object -First 1
-        if ($asset) { $release = $r; break }
-    }
-    if (-not $asset -or -not "$($asset.browser_download_url)".StartsWith('https://github.com/ggml-org/llama.cpp/releases/download/')) { Write-Warning 'No Windows version of llama.cpp was found. Get it from https://github.com/ggml-org/llama.cpp/releases'; return }
-    if ("$(Read-Host "Get llama.cpp $($release.tag_name), $(Format-Size $asset.size), from github.com? It runs the test. [Y/n]")" -match '^\s*n') { return }
-    $null = [IO.Directory]::CreateDirectory($dir)
-    $zip = Join-Path $dir 'llama.zip'
-    try {
-        Write-Status 'fetching llama.cpp'
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 3
-        $digest = "$($asset.digest)" -replace '^sha256:', ''
-        if (-not $digest -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $digest) { throw 'llama.cpp does not match the checksum GitHub lists; not used.' }
-        Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
-    }
-    finally { if ([IO.File]::Exists($zip)) { [IO.File]::Delete($zip) } }
-    (Get-ChildItem -LiteralPath $dir -Recurse -File -Filter $exe | Select-Object -First 1).FullName
+    try { $release = Get-LlamaRelease } catch { Write-Warning $_.Exception.Message; return }
+    if ("$(Read-Host "Get llama.cpp $($release.Tag), $(Format-Size $release.Asset.size), from github.com? It runs the test. [Y/n]")" -match '^\s*n') { return }
+    Install-Llama $release
 }
 function Test-Model($Model) {
     $have = Get-Finished $Model
@@ -6732,9 +6727,9 @@ function Get-Estimate([string]$Name) {
 }
 
 function Get-PeekView($View) {
-    $wait = @($View | Where-Object { $_.State -in 'next', 'waiting', 'paused', 'failed' }); $known = @($wait | Where-Object { $_.Est -gt 0 })
-    $sum = 0.0; foreach ($v in $known) { $sum += [math]::Max(0.0, [double]($v.Total - $v.Done)) / $v.Est }
-    @{ all = $script:PeekAll; done = $script:PeekDone; known = $known.Count; waiting = $wait.Count; seconds = $sum; sizeDown = [bool]$script:SizeDown }
+    $wait = 0; $known = 0; $sum = 0.0
+    foreach ($v in $View) { if ($v.State -in 'next', 'waiting', 'paused', 'failed') { $wait++; if ($v.Est -gt 0) { $known++; $sum += [math]::Max(0.0, [double]($v.Total - $v.Done)) / $v.Est } } }
+    @{ all = $script:PeekAll; done = $script:PeekDone; known = $known; waiting = $wait; seconds = $sum; sizeDown = [bool]$script:SizeDown }
 }
 function Get-PeekText($P) {
     if (-not $P.known) { return '' }
@@ -7260,6 +7255,1676 @@ function Start-Organize([string]$Do, [bool]$Own, [bool]$New) {
 }
 # A download that was running when the switch changed still has the old answer.
 function Update-TreeOpt { $c = Read-Config; if ($null -ne $c.Opt.treeNew) { $null = Set-Opt 'treeNew' $c.Opt.treeNew } }
+# ------------------------------------------------------------ the folder for unfinished downloads: look, delete, check ------------------------------------------------------------
+# What is in the temporary folder is compared with the queue at every start. You can look inside, delete whole downloads or
+# single files, and after every removal the lists are read again to make sure that nothing of it is left in them.
+# Only what lies directly in a temporary folder can be touched. The page sends names, never a path.
+
+$TempPath = Join-Path $HOME '.ai-model-downloader-temp.json'
+$TempGoing = '_deleting-'           # a folder is renamed to this first, so it is out of every list at once, however long deleting takes
+$TempSkip = [IO.EnumerationOptions]@{ RecurseSubdirectories = $true; IgnoreInaccessible = $true; AttributesToSkip = 'ReparsePoint' }    # links are never followed
+$script:TempKnown = $null           # name -> its temporary folder, as last seen: tells a download whose files you deleted from one that never began
+$script:TempIgnore = @()            # leftovers you said to keep without asking again
+$script:TempDue = $false            # there are leftovers to ask about
+$script:TempGone = [System.Collections.Generic.List[object]]::new()    # taken off the queue because their files were deleted outside the app; shown until you have seen it
+$script:TempJobs = [System.Collections.Generic.List[object]]::new()    # deletions that wait for a download to stop, or for the drive
+$script:TempWork = $null            # the one that empties folders in the background
+$script:TempNote = ''; $script:TempNo = 0    # the outcome of the last deletion, and how many there were
+$script:TempLook = [DateTime]::MinValue
+
+function Read-TempRecord {
+    if ($null -ne $script:TempKnown) { return }
+    $script:TempKnown = @{}
+    if (-not [IO.File]::Exists($TempPath)) { return }
+    try {
+        $d = [IO.File]::ReadAllText($TempPath) | ConvertFrom-Json -AsHashtable
+        foreach ($n in @($d.known.Keys)) { $script:TempKnown["$n"] = "$($d.known[$n])" }
+        $script:TempIgnore = @($d.ignore | Where-Object { $_ })
+    }
+    catch { Write-Verbose 'The note about temporary files is not readable.' }
+}
+function Save-TempRecord { try { Write-Safely $TempPath (@{ known = $script:TempKnown; ignore = @($script:TempIgnore) } | ConvertTo-Json -Depth 3 -Compress) } catch { $script:Shared.Log.Enqueue("WARNING: Could not note the temporary files: $($_.Exception.Message)") } }
+
+# One thing in a temporary folder, from its folder and its name. Throws at everything that is not exactly that.
+function Resolve-TempItem([string]$Temp, [string]$Name, [string]$Sub = '') {
+    $root = @(Get-Temps | Where-Object { Test-Same $_ $Temp } | Select-Object -First 1)
+    if (-not $root.Count) { throw 'That is not the folder for unfinished downloads any more. Open this again.' }
+    if (-not $Name -or $Name -in '.', '..' -or $Name.IndexOfAny([char[]]'/\:') -ge 0 -or $Name.StartsWith($TempGoing) -or $Name -ne $Name.TrimEnd(' ', '.')) { throw 'That name cannot be used.' }
+    $path = Join-Path $root[0] $Name
+    if (-not (Test-Same (Split-Path -Parent ([IO.Path]::GetFullPath($path))) $root[0])) { throw 'That name cannot be used.' }
+    foreach ($r in @(Get-Roots) + @($script:Places | ForEach-Object { $_.path })) { if ($r -and (Test-Within $r $path)) { throw 'Your finished downloads are in there, so it is not touched.' } }
+    if (-not $Sub) { return $path }
+    if ([IO.Path]::IsPathRooted($Sub) -or $Sub -match '(^|[/\\])\.{1,2}([/\\]|$)' -or $Sub.Contains(':')) { throw 'That name cannot be used.' }
+    $full = [IO.Path]::GetFullPath((Join-Path $path $Sub))
+    if ((Test-Same $full $path) -or -not (Test-Within $full $path)) { throw 'That name cannot be used.' }
+    # A link on the way would lead somewhere else.
+    for ($p = Split-Path -Parent $full; $p -and -not (Test-Same $p $root[0]); $p = Split-Path -Parent $p) { if ([IO.Directory]::Exists($p) -and ([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint)) { throw 'That is behind a link to another folder, so it is not touched.' } }
+    $full
+}
+# Its size, number of files and newest change, without opening anything. After $Until it stops and says so.
+function Measure-Tree([string]$Path, [DateTime]$Until = [DateTime]::MaxValue) {
+    $sum = 0L; $n = 0; $new = [DateTime]::MinValue; $whole = $true
+    try {
+        foreach ($f in [IO.DirectoryInfo]::new($Path).EnumerateFiles('*', $TempSkip)) {
+            $sum += $f.Length; $n++; if ($f.LastWriteTimeUtc -gt $new) { $new = $f.LastWriteTimeUtc }
+            if ($n % 500 -eq 0 -and [DateTime]::UtcNow -gt $Until) { $whole = $false; break }
+        }
+    }
+    catch { Write-Verbose "$Path`: $($_.Exception.Message)" }
+    @{ Bytes = $sum; Files = $n; At = $new; Whole = $whole }
+}
+function Test-Holding([string]$Folder) { try { foreach ($f in [IO.Directory]::EnumerateFiles($Folder, '*', $TempSkip)) { if ([IO.Path]::GetFileName($f) -ne '_download.lock') { return $true } } } catch { Write-Verbose "Not there: $Folder" }; $false }
+
+# Everything directly in the temporary folders, and what each has to do with the queue. Fast: only names and records.
+function Get-TempItems {
+    foreach ($t in Get-Temps) {
+        try { $all = @([IO.DirectoryInfo]::new($t).EnumerateFileSystemInfos()) } catch { Write-Verbose "$t`: $($_.Exception.Message)"; continue }
+        foreach ($e in $all) {
+            if ($e.Name.StartsWith($TempGoing) -or $e.Name -like '_test-*') { continue }
+            if ($e.Attributes -band [IO.FileAttributes]::System) { continue }
+            $dir = $e -is [IO.DirectoryInfo]; $link = [bool]($e.Attributes -band [IO.FileAttributes]::ReparsePoint)
+            $man = if ($dir -and -not $link) { Read-Manifest $e.FullName }
+            $name = "$($man.name)"; $item = if ($name) { Get-QueueItem $name }
+            $state = if ($name -and $script:Slots.ContainsKey($name)) { if ($script:Slots[$name].Shared.Moving) { 'moving' } else { 'running' } } elseif ($item) { if ($item.State -in 'paused', 'failed') { $item.State } else { 'waiting' } } else { 'left' }
+            [pscustomobject]@{ Temp = $t; Leaf = $e.Name; Path = $e.FullName; Dir = $dir; Link = $link; Name = $name; Man = $man; State = $state; At = $e.LastWriteTimeUtc; Size = $(if ($dir) { 0L } else { [long]$e.Length })
+                Can = [bool]($name -and $state -eq 'left' -and @($Models | Where-Object { $_.Name -eq $name } | Select-Object -First 1).Count) }
+        }
+    }
+}
+function Test-TempIgnored($i) { $p = $i.Path; foreach ($x in $script:TempIgnore) { if (Test-Same $x $p) { return $true } }; $false }
+
+# At the start, before anything downloads: finish what was being deleted, notice what disappeared, and find leftovers to ask about.
+function Start-TempLook {
+    Read-TempRecord
+    foreach ($t in Get-Temps) { foreach ($d in @(Get-SubDirs $t)) { if ([IO.Path]::GetFileName($d).StartsWith($TempGoing)) { $script:TempJobs.Add(@{ Name = ''; Leaf = 'an earlier deletion'; Path = $d; Gone = $d; Step = 'empty'; Tries = 0; Quiet = $true; Said = @() }) } } }
+    Update-TempKnown -All
+    $null = Find-TempGone
+    $items = @(Get-TempItems); $left = @($items | Where-Object { $_.State -eq 'left' -and -not (Test-TempIgnored $_) })
+    $script:TempDue = [bool]$left.Count
+    if ($items.Count) { "$($items.Count) in the temporary folder, $($left.Count) of them not in your queue." } elseif (@(Get-Temps).Count) { 'The temporary folder is empty.' }
+}
+# Remembers where the unfinished files of each queued download are.
+function Update-TempKnown([switch]$All) {
+    Read-TempRecord
+    $changed = $false
+    foreach ($i in $script:Items) {
+        if (-not $All -and -not $script:Slots.ContainsKey($i.Name)) { continue }
+        foreach ($t in Get-Temps) {
+            $d = Join-Path $t (Get-SafeName $i.Name)
+            if ($script:TempKnown[$i.Name] -ne $d -and [IO.File]::Exists((Join-Path $d $ManifestName))) { $script:TempKnown[$i.Name] = $d; $changed = $true }
+        }
+    }
+    foreach ($n in @($script:TempKnown.Keys)) { if (-not (Get-QueueItem $n)) { $script:TempKnown.Remove($n); $changed = $true } }
+    $keep = @($script:TempIgnore | Where-Object { [IO.Directory]::Exists($_) -or [IO.File]::Exists($_) -or -not [IO.Directory]::Exists((Split-Path -Parent $_)) })
+    if ($keep.Count -ne @($script:TempIgnore).Count) { $script:TempIgnore = $keep; $changed = $true }
+    if ($changed) { Save-TempRecord }
+}
+# Downloads whose files you deleted outside the app leave the queue. Not when the drive is away, and not when they are somewhere else now.
+function Find-TempGone {
+    $names = @()
+    foreach ($n in @($script:TempKnown.Keys)) {
+        $d = $script:TempKnown[$n]
+        if ($script:Slots.ContainsKey($n) -or @($script:TempJobs | Where-Object { $_.Name -eq $n }).Count -or -not [IO.Directory]::Exists((Split-Path -Parent $d))) { continue }
+        if ([IO.File]::Exists((Join-Path $d $ManifestName)) -or (Test-Holding $d)) { continue }
+        $item = Get-QueueItem $n
+        if ($item -and -not (Find-ModelFolder $n)) { $names += $n; $script:TempGone.Add(@{ Name = $n; Item = $item; At = Get-Date }) }
+        $script:TempKnown.Remove($n)
+    }
+    if (-not $names.Count) { return $false }
+    foreach ($n in $names) { $null = Clear-TempLists $n; $script:Shared.Log.Enqueue("$n was removed from the download manager, because its temporary files were deleted outside the app.") }
+    Save-TempRecord
+    $true
+}
+function Close-TempGone([bool]$Back) {
+    $list = @($script:TempGone); $script:TempGone.Clear()
+    if (-not $Back -or -not $list.Count) { return '' }
+    foreach ($g in $list) { if (-not (Get-QueueItem $g.Name)) { $g.Item.State = 'waiting'; $g.Item.Tries = 0; $g.Item.Drop = $false; $script:Items.Add($g.Item) } }
+    Save-Queue
+    "$($list.Count) back in the queue. $(if ($list.Count -eq 1) { 'It starts' } else { 'They start' }) from the beginning."
+}
+
+# Where a download still turns up. A copy in one of your download folders is a real one and does not count.
+function Find-TempTrace([string]$Name) {
+    if (-not $Name) { return }
+    if (Get-QueueItem $Name) { 'the download manager' }
+    if ($script:Slots.ContainsKey($Name)) { 'the running downloads' }
+    foreach ($f in $QueuePath, "$QueuePath.bak") {
+        if (-not [IO.File]::Exists($f)) { continue }
+        try { if (@(([IO.File]::ReadAllText($f) | ConvertFrom-Json).items | Where-Object { $_.Name -eq $Name }).Count) { 'the saved queue' } } catch { Write-Verbose 'Not readable, so nothing comes back from it.' }
+    }
+    if ($script:Held.Contains($Name) -or ($null -ne $script:Ticked -and $script:Ticked.Contains($Name)) -or $script:TempKnown.ContainsKey($Name)) { 'the notes about the queue' }
+    if (-not (Find-ModelFolder $Name)) {
+        if ($script:HaveInfo.ContainsKey($Name) -or $script:PackNames.Contains($Name)) { 'the list of downloads' }
+        if (@($script:Finished | Where-Object { $_.Name -eq $Name }).Count) { 'the finished downloads' }
+    }
+}
+# Takes it out of all of them, then reads them again. Returns where it still is: nothing, when all is well.
+function Clear-TempLists([string]$Name) {
+    if (-not $Name) { return }
+    Read-TempRecord
+    foreach ($i in @($script:Items | Where-Object { $_.Name -eq $Name })) { $null = $script:Items.Remove($i) }
+    $null = $script:Held.Remove($Name); if ($null -ne $script:Ticked) { $null = $script:Ticked.Remove($Name) }
+    if ($script:TempKnown.ContainsKey($Name)) { $script:TempKnown.Remove($Name); Save-TempRecord }
+    if (-not (Find-ModelFolder $Name)) {
+        $script:HaveInfo.Remove($Name); $null = $script:PackNames.Remove($Name)
+        foreach ($f in @($script:Finished | Where-Object { $_.Name -eq $Name })) { $null = $script:Finished.Remove($f) }
+    }
+    Save-Queue
+    # The older copy is used when the newest is damaged, and would bring it back.
+    try { if ([IO.File]::Exists("$QueuePath.bak") -and [IO.File]::Exists($QueuePath)) { [IO.File]::Copy($QueuePath, "$QueuePath.bak", $true) } } catch { Write-Verbose 'The older copy of the queue stays.' }
+    Find-TempTrace $Name | Select-Object -Unique
+}
+
+# Asks for whole downloads to be deleted. A running one stops first; the rest happens in Step-TempJobs.
+function Remove-TempItems($List) {
+    $n = 0; $why = @(); $here = @(Get-TempItems)
+    foreach ($x in @($List)) {
+        $path = Resolve-TempItem "$($x.temp)" "$($x.name)"
+        if (@($script:TempJobs | Where-Object { Test-Same $_.Path $path }).Count) { continue }
+        $i = @($here | Where-Object { Test-Same $_.Path $path } | Select-Object -First 1)
+        if (-not $i.Count) { $why += "$($x.name) is not there any more."; continue }
+        $i = $i[0]
+        if ($i.State -eq 'moving') { $why += "$($i.Name) is complete and moves to its folder right now, so it stays."; continue }
+        $script:TempJobs.Add(@{ Name = $i.Name; Leaf = $(if ($i.Name) { $i.Name } else { $i.Leaf }); Path = $path; Gone = ''; Step = 'stop'; Tries = 0; Quiet = $false; Next = [DateTime]::MinValue; Said = @() })
+        if ($i.Name) { Invoke-QueueAction 'remove' $i.Name }
+        $n++
+    }
+    if (-not $n) { throw $(if ($why.Count) { $why -join ' ' } else { 'Nothing was chosen.' }) }
+    $null = Step-TempJobs
+    "Deleting $n.$(if ($why.Count) { ' ' + ($why -join ' ') })"
+}
+# Remove, together with the files. For names from the download manager.
+function Remove-WithFiles([string[]]$Names) {
+    $here = @(Get-TempItems); $list = @(); $only = @()
+    foreach ($n in @($Names | Where-Object { $_ } | Select-Object -Unique)) {
+        $i = @($here | Where-Object { $_.Name -eq $n } | Select-Object -First 1)
+        if ($i.Count) { $list += @{ temp = $i[0].Temp; name = $i[0].Leaf } } elseif (Get-QueueItem $n) { $only += $n }
+    }
+    foreach ($n in $only) { Invoke-QueueAction 'remove' $n }
+    if (-not $list.Count) { return "$($only.Count) removed. There were no temporary files." }
+    Remove-TempItems $list
+}
+
+$TempEmptier = {
+    param($Work)
+    foreach ($w in $Work) {
+        try {
+            $skip = [IO.EnumerationOptions]@{ RecurseSubdirectories = $true; IgnoreInaccessible = $true; AttributesToSkip = 'ReparsePoint' }
+            foreach ($f in [IO.DirectoryInfo]::new($w.Gone).EnumerateFiles('*', $skip)) { $w.Bytes += $f.Length; if ($f.IsReadOnly) { $f.IsReadOnly = $false } }
+            for ($try = 1; ; $try++) {
+                try { [IO.Directory]::Delete($w.Gone, $true); break }
+                catch { if (-not [IO.Directory]::Exists($w.Gone)) { break }; if ($try -ge 6) { throw }; Start-Sleep -Milliseconds (300 * $try) }    # a virus scanner can hold a file for a moment
+            }
+        }
+        catch { $w.Error = "$($_.Exception.Message)" }
+        $w.Over = $true
+    }
+}
+# Called with the queue, several times a second. True = something changed.
+function Step-TempJobs {
+    $changed = $false
+    foreach ($j in @($script:TempJobs | Where-Object { $_.Step -eq 'stop' })) {
+        if ($j.Name -and $script:Slots.ContainsKey($j.Name)) { continue }    # still stopping
+        if ([DateTime]::UtcNow -lt $j.Next) { continue }
+        $changed = $true; $busy = $false
+        # It was just complete when you pressed Delete, and is in its own folder now. That is not a temporary file any more.
+        if ($j.Name -and -not [IO.Directory]::Exists($j.Path) -and (Find-ModelFolder $j.Name)) { $j.Kept = $true; $j.Step = 'over'; continue }
+        if ([IO.Directory]::Exists($j.Path)) {
+            $gone = Join-Path (Split-Path -Parent $j.Path) "$TempGoing$([guid]::NewGuid().ToString('N').Substring(0, 12))"
+            try {
+                if ($j.Name) { $lock = Lock-Folder $j.Path; if (-not $lock) { throw 'another program is using it' }; $lock.Dispose(); [IO.File]::Delete((Join-Path $j.Path '_download.lock')) }
+                if ([IO.File]::GetAttributes($j.Path) -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($j.Path) }    # only the link, not what it leads to
+                else { [IO.Directory]::Move($j.Path, $gone); $j.Gone = $gone; $m = Join-Path $gone $ManifestName; if ([IO.File]::Exists($m)) { [IO.File]::Delete($m) } }
+            }
+            catch { if (-not $j.Gone) { $busy = $true }; $j.Why = $_.Exception.Message }
+        }
+        elseif ([IO.File]::Exists($j.Path)) {
+            try { $f = [IO.FileInfo]::new($j.Path); $size = $f.Length; if ($f.IsReadOnly) { $f.IsReadOnly = $false }; $f.Delete(); $j.Bytes = $size } catch { $busy = $true; $j.Why = $_.Exception.Message }
+        }
+        if ($busy) {
+            $j.Tries++
+            if ($j.Tries -lt 6) { $j.Next = [DateTime]::UtcNow.AddMilliseconds(400 * $j.Tries); continue }
+            $j.Step = 'over'; $j.Error = $j.Why; continue
+        }
+        $j.Said = @(Clear-TempLists $j.Name)
+        $j.Step = if ($j.Gone) { 'empty' } else { 'over' }
+    }
+    if ($script:TempWork -and $script:TempWork.Handle.IsCompleted) {
+        try { $null = $script:TempWork.Shell.EndInvoke($script:TempWork.Handle) } catch { Write-Verbose $_.Exception.Message }
+        $script:TempWork.Shell.Dispose()
+        foreach ($w in $script:TempWork.List) { $w.Job.Bytes = $w.Bytes; $w.Job.Error = $w.Error; $w.Job.Step = 'over' }
+        $script:TempWork = $null; $changed = $true
+    }
+    if (-not $script:TempWork) {
+        $todo = @($script:TempJobs | Where-Object { $_.Step -eq 'empty' })
+        if ($todo.Count) {
+            $list = @($todo | ForEach-Object { $_.Step = 'emptying'; [hashtable]::Synchronized(@{ Job = $_; Gone = $_.Gone; Bytes = 0L; Error = ''; Over = $false }) })
+            $shell = [powershell]::Create(); $null = $shell.AddScript($TempEmptier.ToString()).AddArgument($list)
+            $script:TempWork = @{ Shell = $shell; List = $list; Handle = $shell.BeginInvoke() }
+        }
+    }
+    if ($script:TempJobs.Count -and -not @($script:TempJobs | Where-Object { $_.Step -ne 'over' }).Count) { Complete-TempJobs; $changed = $true }
+    $changed
+}
+# All done: look at the drive and at the lists once more, and say what came out of it.
+function Complete-TempJobs {
+    $list = $script:TempJobs.ToArray(); $script:TempJobs.Clear()
+    $good = @(); $bad = @(); $held = $false; $bytes = 0L; $traces = @()
+    foreach ($j in $list) {
+        if ($j.Kept) { $bad += "$($j.Leaf) was just complete and has moved to its folder, so it was kept."; continue }
+        $left = if ($j.Gone) { [IO.Directory]::Exists($j.Gone) } else { [IO.Directory]::Exists($j.Path) -or [IO.File]::Exists($j.Path) }
+        $bytes += [long]$j.Bytes
+        if ($j.Quiet) { if ($left) { $script:Shared.Log.Enqueue("WARNING: $($j.Gone) could not be deleted: $($j.Error)") }; continue }
+        if ($left) { $held = $true; $bad += "$($j.Leaf) could not be deleted completely$(if ($j.Error) { ": $("$($j.Error)".TrimEnd('.'))" })." } else { $good += $j.Leaf }
+        foreach ($t in @($j.Said)) { $traces += "$($j.Leaf) is still in $t." }
+    }
+    if (-not @($list | Where-Object { -not $_.Quiet }).Count) { return }
+    $text = @()
+    if ($good.Count) { $text += "Deleted $(if ($good.Count -le 3) { $good -join ', ' } else { "$($good.Count) items" }), $(Format-Size $bytes) freed." }
+    if ($good.Count -and -not $traces.Count) { $text += "Checked: gone from the drive$(if (@($list | Where-Object { $_.Name }).Count) { ', the queue, the download manager and the list of downloads' })." }
+    $text += $bad + $traces
+    if ($held) { $text += 'Close the program that uses it, then delete it again in Temporary files.' }
+    $script:TempNote = $text -join ' '; $script:TempNo++
+    $script:Shared.Log.Enqueue("$(if ($bad.Count -or $traces.Count) { 'WARNING: ' })$($script:TempNote)")
+}
+
+# Single files or folders inside one item. The download stays in the queue and fetches them again.
+function Remove-TempFiles([string]$Temp, [string]$Name, [string[]]$Subs) {
+    $path = Resolve-TempItem $Temp $Name
+    if (-not [IO.Directory]::Exists($path) -or ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint)) { throw 'That folder is not there any more.' }
+    $man = Read-Manifest $path
+    if ($man -and ($script:Slots.ContainsKey("$($man.name)") -or @($script:TempJobs | Where-Object { Test-Same $_.Path $path }).Count)) { throw "Pause $($man.name) first. Its files are in use while it downloads." }
+    $full = @(foreach ($s in $Subs) { if ($s -in $ManifestName, '_download.lock') { throw 'That is the app''s own record of this download. Delete the whole item instead.' }; Resolve-TempItem $Temp $Name $s })
+    if (-not $full.Count) { throw 'Nothing was chosen.' }
+    $lock = if ($man) { Lock-Folder $path }
+    if ($man -and -not $lock) { throw 'Another program is using it. Try again in a moment.' }
+    $bytes = 0L; $n = 0; $bad = @()
+    try {
+        foreach ($f in $full) {
+            try {
+                if ([IO.Directory]::Exists($f)) {
+                    if ([IO.File]::GetAttributes($f) -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($f) }
+                    else { $bytes += (Measure-Tree $f).Bytes; Remove-Item -LiteralPath $f -Recurse -Force -ErrorAction Stop }
+                    $n++
+                }
+                elseif ([IO.File]::Exists($f)) {
+                    $bytes += [IO.FileInfo]::new($f).Length
+                    if ($f -like '*.partial') { Remove-Partial $f }    # with the notes about it
+                    if ([IO.File]::Exists($f)) { [IO.File]::SetAttributes($f, 'Normal'); [IO.File]::Delete($f) }
+                    $n++
+                }
+            }
+            catch { $bad += "$([IO.Path]::GetFileName($f)): $($_.Exception.Message)" }
+        }
+        if ($man) {
+            foreach ($x in $man.files) { if ($x.done -and -not [IO.File]::Exists((Join-Path $path "$($x.path)"))) { $x.done = $false } }
+            if ($man.status -eq 'complete' -and @($man.files | Where-Object { -not $_.done }).Count) { $man.status = 'paused' }
+            $done = [long]($man.files | Where-Object { $_.done } | Measure-Object size -Sum).Sum
+            $man.downloaded = [math]::Max($done, [long]$man.downloaded - $bytes)
+            Save-Manifest $path $man
+        }
+    }
+    finally { if ($lock) { $lock.Dispose(); try { [IO.File]::Delete((Join-Path $path '_download.lock')) } catch { Write-Verbose 'The lock file stays.' } } }
+    if ($man -and $script:HaveInfo.ContainsKey("$($man.name)")) { foreach ($d in Get-Downloads) { if ($d.Name -eq $man.name) { $script:HaveInfo[$d.Name] = $d } } }
+    if ($bad.Count) { throw "$n deleted. Not deleted: $($bad -join '; ')" }
+    $again = if ($man -and (Get-QueueItem "$($man.name)")) { " $($man.name) stays in the queue and fetches what is missing again." }
+    "$n deleted, $(Format-Size $bytes) freed.$again"
+}
+
+# What the screen shows
+function Get-TempView {
+    $until = [DateTime]::UtcNow.AddSeconds(4)
+    $items = @(foreach ($i in Get-TempItems) {
+            if (@($script:TempJobs | Where-Object { Test-Same $_.Path $i.Path }).Count) { continue }
+            $m = if ($i.Dir -and -not $i.Link) { Measure-Tree $i.Path $until } else { @{ Bytes = $i.Size; Files = 1; At = $i.At; Whole = $true } }
+            $total = if ($i.Man) { [long]($i.Man.files | Measure-Object size -Sum).Sum } else { 0L }
+            $have = 0L
+            if ($i.Man) { $have = if ($i.Man.status -eq 'complete') { $total } elseif ($script:Slots.ContainsKey($i.Name)) { [long]$script:Slots[$i.Name].Shared.Done } elseif ($script:HaveInfo[$i.Name] -and (Test-Same $script:HaveInfo[$i.Name].Folder $i.Path)) { [long]$script:HaveInfo[$i.Name].Have } else { [long]$i.Man.downloaded } }
+            $at = if ($m.At -gt [DateTime]::MinValue) { $m.At } else { $i.At }
+            [ordered]@{ temp = $i.Temp; leaf = $i.Leaf; name = $(if ($i.Name) { $i.Name } else { $i.Leaf }); ours = [bool]$i.Name; dir = $i.Dir -and -not $i.Link; link = $i.Link; state = $i.State; whole = $i.Man -and $i.Man.status -eq 'complete'
+                size = $m.Bytes; more = -not $m.Whole; files = $m.Files; have = $have; total = $total; at = $at.ToLocalTime().ToString('yyyy-MM-dd'); days = [int][math]::Max(0, [math]::Floor(([DateTime]::UtcNow - $at).TotalDays)); can = $i.Can; kept = (Test-TempIgnored $i) }
+        })
+    $order = @('left', 'failed', 'paused', 'waiting', 'running', 'moving')
+    [ordered]@{ set = [bool]$script:Temp; folders = @(foreach ($t in Get-Temps) { [ordered]@{ path = $t; free = (Get-FreeBytes $t) } }); lost = [bool]($script:Temp -and -not [IO.Directory]::Exists($script:Temp)); path = $script:Temp
+        items = @($items | Sort-Object { $order.IndexOf($_.state) }, { - $_.size }); due = $script:TempDue; busy = @($script:TempJobs | Where-Object { -not $_.Quiet } | ForEach-Object { $_.Leaf }) }
+}
+# One level inside an item. The notes that aria2 keeps next to a file are shown with that file.
+function Get-TempFolder([string]$Temp, [string]$Name, [string]$Sub) {
+    $base = Resolve-TempItem $Temp $Name; $path = if ($Sub) { Resolve-TempItem $Temp $Name $Sub } else { $base }
+    if (-not [IO.Directory]::Exists($path) -or ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint)) { throw 'That folder is not there any more.' }
+    $until = [DateTime]::UtcNow.AddSeconds(3); $dir = [IO.DirectoryInfo]::new($path); $prefix = if ($Sub) { "$($Sub.Replace('\', '/').Trim('/'))/" } else { '' }
+    $folders = @($dir.EnumerateDirectories() | Sort-Object Name | Select-Object -First 1000 | ForEach-Object { $l = [bool]($_.Attributes -band [IO.FileAttributes]::ReparsePoint); $m = if ($l) { @{ Bytes = 0L; Files = 0; Whole = $true } } else { Measure-Tree $_.FullName $until }; [ordered]@{ name = $_.Name; sub = "$prefix$($_.Name)"; dir = $true; link = $l; size = $m.Bytes; files = $m.Files; more = -not $m.Whole; at = $_.LastWriteTime.ToString('yyyy-MM-dd'); note = $(if ($_.Name -eq '.hfd') { 'Pieces of files that are not finished' } else { '' }) } })
+    $all = @($dir.EnumerateFiles()); $names = [System.Collections.Generic.HashSet[string]]::new([string[]]@($all | ForEach-Object { $_.Name }), [StringComparer]::OrdinalIgnoreCase)
+    $files = @($all | Where-Object { $_.Name -ne '_download.lock' -and -not ($_.Name -match '^(.+\.partial)\.(aria2|aria2__temp|by-aria2)$' -and $names.Contains($Matches[1])) } | Sort-Object Length -Descending)
+    [ordered]@{ temp = $Temp; leaf = $Name; sub = $prefix.TrimEnd('/'); count = $files.Count + $folders.Count; items = @($folders) + @($files | Select-Object -First 1000 | ForEach-Object {
+                [ordered]@{ name = $_.Name; sub = "$prefix$($_.Name)"; dir = $false; link = $false; size = $_.Length; files = 1; more = $false; at = $_.LastWriteTime.ToString('yyyy-MM-dd'); fixed = (-not $Sub -and $_.Name -eq $ManifestName); note = $(if (-not $Sub -and $_.Name -eq $ManifestName) { 'The app''s record of this download' } elseif ($_.Name -like '*.partial') { 'Not finished' } else { '' }) } }) }
+}
+
+# The answers to the question at the start, and every button of the screen
+function Invoke-TempAction([string]$Do, $In) {
+    switch ($Do) {
+        'delete' { return (Remove-TempItems @($In.items | Select-Object -First 5000)) }
+        'files' { return (Remove-TempFiles "$($In.temp)" "$($In.name)" @(@($In.subs) | Select-Object -First 5000 | ForEach-Object { "$_" })) }
+        'remove' { return (Remove-WithFiles @(@($In.names) | Select-Object -First 5000 | ForEach-Object { "$_" })) }
+        'resume' {
+            $here = @(Get-TempItems)
+            $names = @(foreach ($x in @($In.items)) { $p = Resolve-TempItem "$($x.temp)" "$($x.name)"; foreach ($i in $here) { if ($i.Can -and (Test-Same $i.Path $p)) { $i.Name } } })
+            if (-not $names.Count) { throw 'That is not in the list of downloads any more, so it cannot continue.' }
+            $n = Add-Downloads $names; Update-TempKnown -All
+            return "$n back in the queue. $(if ($n -eq 1) { 'It continues' } else { 'They continue' }) from where $(if ($n -eq 1) { 'it' } else { 'they' }) stopped."
+        }
+        'keep' { Read-TempRecord; $script:TempIgnore = @(@($script:TempIgnore) + @(foreach ($x in @($In.items)) { Resolve-TempItem "$($x.temp)" "$($x.name)" }) | Select-Object -Unique); Save-TempRecord; return 'Kept. The app will not ask about it again.' }
+        'seen' { $script:TempDue = $false; return '' }
+        'gone' { return (Close-TempGone ([bool]$In.back)) }
+    }
+    throw 'Unknown request.'
+}
+# With the queue: what was asked for, and every 15 seconds a look whether files disappeared. True = something changed.
+function Update-Temp {
+    $changed = if ($script:TempJobs.Count -or $script:TempWork) { Step-TempJobs } else { $false }
+    if (([DateTime]::UtcNow - $script:TempLook).TotalSeconds -gt 15) {
+        $script:TempLook = [DateTime]::UtcNow
+        Update-TempKnown
+        if ($script:TempKnown.Count -and (Find-TempGone)) { $changed = $true }
+    }
+    $changed
+}
+# Has a queued download temporary files that Remove could take along?
+function Test-HasTemp([string]$Name) { if ($null -eq $script:TempKnown) { return $false }; $script:TempKnown.ContainsKey($Name) -or ($script:Temp -and $script:Slots.ContainsKey($Name)) }
+# ------------------------------------------------------------ what an item is: the second hover box ------------------------------------------------------------
+# Four parts: a short description written for this app (it comes with the program and works offline), what the version means, which
+# programs it needs with a mark for what is on this PC already, and the maker's own summary, fetched once and then kept.
+
+$AboutPath = Join-Path $HOME '.ai-model-downloader-about.json'
+$FamilyText = @{
+    model = @'
+# What each model family is, who made it and what it is good for. The first line that fits counts, so special ones stand above general ones.
+# pattern (looked for in "name | source", capitals do not matter) => text
+# -- fine-tunes and mixes with a name of their own
+vit-gpt2 => A small older model that writes one short sentence about a picture.
+gliese => A Qwen 3.5 variant tuned to write detailed captions for pictures.
+stablelm|stable-code => An older small text model by Stability AI, for chat or code completion.
+minicpm-llama3-v => An older MiniCPM-V by OpenBMB, a small model that understands pictures.
+rmbg-2\.0 => Background removal by BRIA. It cuts people and products out of photos. TRELLIS.2 needs it to make 3D models.
+qwythos => A 9B model based on Qwen, trained by Empero AI on example answers of a larger model. For chat, reasoning and code, also with pictures.
+crow-(9b|4b) => Crow by Crownelius: a small Qwen 3.5 model trained on answers of a much larger model. For chat and reasoning on modest cards.
+deepseek-v4-pro-qwen3\.5 => A small Qwen 3.5 model trained to answer in the style of DeepSeek V4 Pro. It is much smaller and weaker than the real DeepSeek.
+deepseek-r1-0528-qwen3-8b => A Qwen3 8B model that learned step-by-step reasoning from DeepSeek R1, by DeepSeek. A taste of R1 that fits a normal card.
+deepseek-r1-distill => DeepSeek's smaller reasoning models: a Qwen or Llama model that learned from the answers of the big R1. It thinks in steps before it answers, which helps with maths, logic and code.
+mimo-v2\.6-distill => A 9B model by Xiaomi, based on Qwen 3.5 and trained on what its larger MiMo models produce. For coding, agent tasks and pictures of screens.
+nemotron-3\.5-bolt|nemotron 3\.5 bolt => NVIDIA's further-trained version of Google's Gemma 4 E4B. A small chat model for PCs with little memory.
+swift-1\.5|swift-qwen|swift qwen => UkisAI's Swift: a Qwen model changed to think with far fewer words, so answers come sooner. For chat, code and reasoning.
+fable-5-coding => A Qwen4 35B model trained by the community on coding and debugging examples of a larger model. For programming.
+(composer2\.5|agentic-fable5) => A Gemma 4 12B model trained by the community for coding and tool use, small enough for a modest graphics card.
+tiel-?coder|cyber-tiel => Tiel-Coder, a community model for programming, based on Qwen 35B. It fixes real code and holds long conversations about it. The Cyber version is aimed at security work.
+3d[- ]coder => A community model trained to write code that draws 3D scenes. For small games and web demos.
+kat-coder => Kwai's model for coding agents: it plans, edits files and runs tools over many steps.
+llama3?\.?1?-nemotron-70b|llama-3\.1-nemotron => NVIDIA's further-trained Llama 3.1 70B, tuned to give more helpful answers. Needs a lot of memory.
+hermes 4|hermes-4 => Hermes 4 by Nous Research: a chat model that can switch step-by-step thinking on or off, good at following instructions and using tools.
+e5-mistral|sfr-embedding => A search model built on Mistral 7B. It turns text into numbers, so that a program can find passages with the same meaning.
+bienenelfe => A reasoning model by the German company Aleph Alpha, strongest in German and English. It can think first and use tools.
+humanizer => A 12B model that rewrites text so it reads as if a person wrote it, while keeping numbers, names and quotes. English and Chinese.
+# -- roleplay
+cydonia => Cydonia by TheDrummer, based on Mistral Small. A popular model for roleplay and story writing.
+rocinante => Rocinante by TheDrummer, a 12B model for lively roleplay and adventure stories. Fits most gaming cards.
+anubis => Anubis Mini by TheDrummer, a small 8B model for roleplay and stories.
+wayfarer => Wayfarer by the makers of AI Dungeon. It writes harsh adventure stories in which you can fail or die.
+pantheon => Pantheon by Gryphe: a roleplay model based on Gemma 4 that thinks about the scene before it writes.
+magnum => Magnum Diamond, based on Mistral Small. Made for rich prose in roleplay and creative writing.
+paintedfantasy|painted fantasy => PaintedFantasy by zerofata, based on Mistral Small. For character-driven fantasy roleplay.
+omega.directive => The Omega Directive, a Mistral Small variant for long, dark roleplay stories.
+rp-roleplay|9b rp => A small community model based on Qwen 3.5 for roleplay. Nobody has checked it independently.
+darkidol => DarkIdol, a Llama 3.1 8B variant for roleplay and character chat.
+\blexi => Lexi, a Llama 3 8B variant that answers more freely than the original. For chat and stories.
+neuraldaredevil => NeuralDaredevil by mlabonne, a well-liked Llama 3 8B variant for general chat.
+dark-champion|hell-california|rogue-creative => A mix of several small Llama 3.2 models by DavidAU, made for vivid fiction and roleplay.
+the-writer|ortenzya => A Gemma variant tuned for creative writing and longer prose.
+dark-multiverse => Four Mistral 7B models combined by DavidAU, for dark fiction and roleplay.
+wizard-vicuna => Wizard-Vicuna 13B, a chat model from 2023 based on the first Llama. Interesting for history; newer small models are better.
+solar-10 => SOLAR 10.7B by Upstage, a chat model from the end of 2023 that was strong for its size.
+# -- Qwen
+qwen-agentworld|qwen agentworld => A Qwen model that plays the world around an AI agent: it predicts what happens after each action. For training and testing agents, not for normal chat.
+qwen3-?coder-480b => Alibaba's largest Qwen3 coding model, for agents that work through whole projects. Far too big for one graphics card.
+qwen3-coder-next => Alibaba's coding model for agents: it reads projects, edits files and uses tools. Only a small part works at a time, so it is quick for its size.
+qwen3-coder => Alibaba's 30B coding model. It writes and repairs code, and works well in coding agents. Quick for its size.
+qwen2\.5-coder => Qwen 2.5 Coder by Alibaba, for writing, completing and explaining code in dozens of languages. Proven, though newer coding models are stronger.
+qwen3guard => A safety filter by Alibaba. It reads a question or an answer and says whether it is safe. Not a chat model.
+qwen3-vl embedding => A Qwen search model that puts text and pictures into one index, so you can find a picture by describing it.
+qwen3[- ]embedding => A search model by Alibaba. It turns text into numbers, so that a program finds passages with the same meaning, in over 100 languages.
+qwen3[- ]reranker => The second step of a document search, by Alibaba. It reads the first results and puts the best ones on top.
+qwen3-tts.*voicedesign|qwen3-tts.*voice design => Alibaba's text to speech in ten languages. In this version you describe a voice in words and it creates one.
+qwen3-tts.*customvoice => Alibaba's text to speech in ten languages. This version comes with ready-made voices that follow your directions on tone and mood.
+qwen3-tts => Alibaba's text to speech in ten languages. This version copies a voice from a short recording.
+qwen3-asr => Alibaba's speech to text. It writes down speech in 52 languages and dialects and recognises which one is spoken.
+qwen-image-edit.*angles => An add-on for Qwen-Image-Edit that shows the same scene from another camera angle.
+qwen-image-edit => Alibaba's model that changes a picture as you ask: swap objects, edit text, change style, keep faces recognisable.
+qwen-image lightning => An add-on that makes Qwen-Image finish a picture in 4 or 8 steps in place of about 50, so it is many times faster.
+qwen-image.*controlnet => An add-on that steers Qwen-Image with a sketch, a pose, outlines or a depth picture.
+qwen-image[- ]2\.1[- ]turbo => The quick version of Qwen-Image 2.1 by Alibaba. It makes and edits pictures in 8 steps.
+qwen-image[- ]2\.1 => Alibaba's compact model that both creates pictures from words and edits existing ones. Good at text inside pictures.
+qwen-image => Alibaba's picture model, known for readable text inside pictures, in English and Chinese.
+qwen3?-?vl|qwen2(\.5)?-vl => A Qwen model by Alibaba that looks at pictures and video: it describes them, reads text and answers questions about them.
+qwen4-35b|qwen4 35b => Alibaba's Qwen4. An all-round model for chat, code, reasoning and pictures. Only 3 of its 35 billion parameters work at a time, so it is fast on one card.
+qwen3\.8[- ]flash-next|flash-next => Alibaba's large but quick Qwen 3.8 preview, for chat, code, long documents and pictures. Needs a lot of memory.
+qwen3\.8 => Qwen 3.8 by Alibaba, one of the strongest models that still fit one good graphics card. For chat, code, reasoning and pictures.
+qwen3\.6 => Qwen 3.6 by Alibaba, the generation before 3.8. A good all-rounder for chat, code and pictures.
+qwen3\.5 397b => The largest Qwen 3.5 by Alibaba, for hard questions, code and pictures. Runs on servers, not on one graphics card.
+qwen3\.5-122b => A large Qwen 3.5 by Alibaba for chat, code and pictures. Needs a PC with a lot of memory.
+qwen3\.5 => Qwen 3.5 by Alibaba, a family from tiny to very large for chat, code and pictures. The small ones run on almost any PC.
+qwq => QwQ by Alibaba, an early open model that thinks at length before it answers. Good at maths and logic.
+qwen3-235b => The largest model of the first Qwen3 series, for hard questions in many languages. Needs a server or a great deal of memory.
+qwen3 => Qwen3 by Alibaba, from 2025. A popular family for chat, maths and code in over 100 languages, in sizes for every PC.
+qwen2\.5|qwen2 => Qwen 2.5 by Alibaba, from 2024. Reliable small and medium chat models that many other models are built on.
+# -- Google
+diffusiongemma => An experimental Gemma by Google that writes many words at once and then refines them, in place of one word after another.
+gemma-the-writer => A Gemma variant tuned for creative writing.
+medgemma => Google's Gemma for medical text and pictures, for research and study. It does not replace a doctor.
+translategemma => Google's Gemma tuned for translation between 55 languages.
+embeddinggemma 2|embeddinggemma-2 => Google's small search model for text, pictures, video and sound together, so one search finds all of them.
+embeddinggemma => Google's tiny search model. It finds text with the same meaning in over 100 languages, even on a laptop.
+gemma-?\s?4[- ]?(e4b|e2b) => Google's small Gemma 4 for laptops and phones. It chats and understands pictures and sound.
+gemma-?\s?4[- ]?26b|gemma4-26b => Google's Gemma 4 for chat, writing and pictures. Only 4 of its 26 billion parameters work at a time, so it is quick.
+gemma-?\s?4[- ]?12b|gemma4-12b => Google's middle-sized Gemma 4 for chat, writing and pictures. Fits common graphics cards.
+gemma-?\s?4 => Google's largest Gemma 4, strong at chat, careful writing and pictures. Fits one good graphics card.
+gemma-?\s?3 => Gemma 3 by Google, from 2025, for chat and writing in over 140 languages. Most sizes also understand pictures.
+gemma-?\s?2 => Gemma 2 by Google, from 2024. Pleasant small chat models, still liked for writing.
+flan-t5 => An early Google model that follows short instructions: summarise, translate, answer. Small, and mostly used as a base for training.
+siglip => A Google model that matches pictures with words. For sorting, tagging and searching photos.
+(?<!clip-)vit-base|vit base => Google's classic model that says what is in a picture. Mostly a base for training your own picture sorter.
+madlad => A Google model that translates between more than 400 languages, including many rare ones.
+timesfm => A Google model that continues a series of numbers: sales, load, prices or sensor readings, without training of your own.
+magenta => Google's live music model. It keeps playing and follows your words and changes as you go.
+weathernext.*cyclone => Community copy of Google's model that predicts the path and strength of tropical cyclones. For research, not for safety decisions.
+weathernext => Community copy of Google's world weather model. It predicts wind, pressure and temperature in steps of 6 hours. For research, not for safety decisions.
+# -- OpenAI
+gpt-oss-safeguard => OpenAI's open safety model. You give it your own rules in plain words, and it judges texts by them.
+gpt-?oss-?\s?120b => OpenAI's larger open model, for reasoning, code and tool use. It has a dial for how long it thinks. Needs a lot of memory.
+gpt-?oss => OpenAI's smaller open model, for reasoning, chat and tool use. It has a dial for how long it thinks and fits a 16 GB card.
+faster-whisper => Whisper by OpenAI in a format that runs several times faster. It turns speech into text in about 100 languages.
+distil-?whisper|distil-large => A slimmed-down Whisper that writes English speech down several times faster, with nearly the same accuracy.
+whisper large v3 turbo|whisper-large-v3-turbo => OpenAI's quicker Whisper: speech to text in about 100 languages, nearly as exact as the large one.
+whisper => Whisper by OpenAI turns speech into text in about 100 languages, and can translate it into English. Larger versions are more exact, smaller ones faster.
+privacy[- ]filter => OpenAI's small model that finds and masks personal data in text, such as names, addresses and phone numbers.
+clip-vit => OpenAI's CLIP matches pictures with words. The base of many photo searches and image makers.
+shap-e => An early OpenAI model that makes simple 3D objects from words or a picture.
+gpt2 => GPT-2 by OpenAI, from 2019. Small and outdated for chat, but useful for learning and history.
+# -- Meta
+muse[- ]glimmer => Meta's Muse Glimmer, a 30B model for chat, code, pictures and agent tasks on one good graphics card.
+llama-3\.[23]|llama3\.[23]|l3\.2 => A small Llama 3 by Meta, for light chat on modest PCs.
+llama-3|llama 3|llama3 => Llama 3 by Meta, from 2024. A very widely used chat model with countless variants and add-ons.
+sam ?3 => Meta's Segment Anything 3. Name or point at something, and it cuts it out of a picture or follows it through a video.
+dinov3.*sat|dinov3.*satellite => Meta's picture model trained on satellite photos. It turns them into features for maps, forest and building detection.
+dinov3 => Meta's general picture model. It turns a photo into features that other programs use. TRELLIS.2 needs it to make 3D models.
+sapiens => Meta's model that finds the pose of people in photos, down to face, hands and feet.
+detr => A classic Meta model that finds and names objects in a photo.
+map-?anything => Meta's model that rebuilds a scene in 3D with real distances from ordinary photos.
+vggt => Meta's model that works out camera positions, depth and 3D points from a few photos in seconds.
+nllb => Meta's translator for 200 languages, including many that other translators leave out.
+m2m100 => An older Meta translator that goes directly between 100 languages, without English in between.
+mbart => An older Meta model that translates between 50 languages.
+seamless => Meta's model that translates speech and text in both directions between about 100 languages.
+musicgen => Meta's music maker: describe a tune and it plays a short piece.
+wav2vec2 => A classic Meta speech-to-text model for English. Small and quick, but Whisper is more exact.
+w2v-bert => A Meta model that turns speech into features. A base for training your own speech recognition.
+bart-large-cnn => A classic Meta model that summarises news articles in a few sentences.
+bart-large-mnli => A classic Meta model that sorts texts into labels you make up yourself, without training.
+fasttext => A tiny Meta tool that recognises which language a text is written in.
+opt-125m => A tiny Meta text model from 2022, mostly used to test software.
+universal-brain => A Meta research model that reads recordings of brain activity, such as EEG and MRI. For scientists.
+esm2 => A model by Meta's protein team that turns protein sequences into features. For biology research.
+esmfold => A model by Meta's protein team that predicts the 3D shape of a protein from its sequence.
+# -- Mistral
+nemochonk|mistral[- ]5 => A preview of Mistral's fifth generation, for chat, code, pictures and agents. Large, but only a small part works at a time.
+devstral => Mistral's coding model for agents. It explores a project, edits several files and uses tools. The Small one fits one good card.
+mamba-codestral => An experimental Mistral coding model with another design, which stays quick on very long files.
+magistral => Mistral's first model that thinks step by step before it answers, in many languages.
+mistral-medium|mistral medium => Mistral Medium 3.5, a 128B model for chat, reasoning and code in one. Needs several cards or a lot of memory.
+mistral[- ]large => Mistral's largest open model, for demanding chat and code. It needs a server.
+mistral[- ]small[- ]4 => Mistral Small 4, for chat, code, reasoning and pictures. Only a small part of its 119 billion parameters works at a time.
+mistral-small|mistral small => Mistral Small, a dependable all-round chat model of 22 to 24 billion parameters. Later versions also see pictures.
+mistral-nemo => Mistral Nemo 12B, made with NVIDIA in 2024. Handles long texts, and is a favourite base for story models.
+ministral => Ministral, Mistral's smaller models for PCs and devices. Good chat for their size.
+mixtral => Mixtral by Mistral, the model that made mixture-of-experts popular. Good in several European languages.
+pixtral => Mistral's first model that also understands pictures, charts and documents.
+voxtral.*realtime => Mistral's live speech to text. It writes along with less than half a second delay, in 13 languages.
+voxtral => Mistral's speech model. It writes speech down, summarises it and answers questions about a recording.
+mistral multimodal embed => A Mistral search model that puts text, pictures and video into one index, so you can find a picture by describing it.
+timestral => Mistral's small model that forecasts how a series of numbers goes on.
+mistral-7b => Mistral 7B, from 2023. A small classic that many later models are built on.
+# -- DeepSeek
+deepseek-ocr => DeepSeek's reader for documents. It turns scans and photos of pages into text and tables.
+deepseek-coder => DeepSeek's smaller coding model, for writing and completing code in many languages.
+janus => A DeepSeek model that both understands pictures and makes them.
+deepseek[- ]v4\.1[- ]flash => DeepSeek V4.1 Flash, for code, reasoning and long agent tasks. Very large; the small versions here still need a PC with a great deal of memory.
+deepseek[- ]v4[- ]pro => DeepSeek's largest model, for the hardest reasoning and coding. It needs a server.
+deepseek[- ]v4[- ]flash => DeepSeek V4 Flash, the quicker of the V4 pair, for code, reasoning and agents. Needs a great deal of memory.
+deepseek-v3 => DeepSeek V3, a very large model for chat and code that rivalled paid services in 2025. It needs a server.
+deepseek-r1 => DeepSeek R1, the open reasoning model that became famous in January 2025. It thinks at length before it answers. It needs a server.
+# -- GLM, by Z.ai
+glm-?5\.3-flash => Z.ai's GLM-5.3 Flash, a large model for coding and agents. Needs a great deal of memory.
+glm-?5\.3 => Z.ai's largest GLM, for long coding and agent tasks. It needs a server.
+glm-4\.7-flash => A lighter GLM by Z.ai for coding and agents that fits one good graphics card.
+glm-4\.(5v|6v|1v)|glm-4v => A GLM by Z.ai that understands pictures, documents and screens as well as text.
+glm-4\.5-air => The lighter GLM-4.5 by Z.ai, for chat, reasoning and tool use. Needs a lot of memory.
+glm-4\.[567] => A large GLM by Z.ai, strong at coding and agent tasks. It needs a server.
+glm-?4 => An older GLM by Z.ai for chat in English and Chinese.
+chatglm => An early Chinese and English chat model by the makers of GLM, from 2023.
+glm-?ocr => A small, exact document reader by Z.ai. It turns pages into text, tables and formulas.
+glm-?image => A picture model by Z.ai, good at posters and slides with a lot of text.
+glm-?asr => A small speech-to-text model by Z.ai, good with Chinese, English and quiet voices.
+codegeex => A coding helper by the makers of GLM, for writing and explaining code.
+cogvideox => A video model by the makers of GLM. It makes clips of a few seconds from words or a picture.
+scail => A Z.ai model that makes a character move like the person in another video.
+# -- other large makers
+minimax[- ]m3 => MiniMax M3, a very large model for coding, agents, pictures and video, with room for very long texts. It needs a server.
+minimax[- ]?m2 => MiniMax M2, a large model for coding and agent work. Needs a server or a great deal of memory.
+minimax-text|minimax-vl => An older, very large MiniMax model for very long texts. The VL version also sees pictures.
+minimax-h3-image => MiniMax's picture model, taken from its H3 video model.
+minimax[- ]h3 => MiniMax H3 makes video clips with matching sound from words or pictures.
+minimax-music => MiniMax's music maker: whole songs of up to five minutes with singing, from lyrics and a description.
+hydra-1 => Perplexity's model for research on the web, based on GLM-5.3 Flash. It searches, reads and combines sources. It needs a server.
+hy4|hy3 => Hy by Tencent, a large chat and reasoning model. Needs a server or a great deal of memory.
+hunyuan-a13b => Tencent's older mixture-of-experts chat model, where 13 billion parameters work at a time.
+hunyuan-mt|hy-mt => Tencent's translation models. Small, quick and good with Asian and European languages.
+hunyuanocr => Tencent's small document reader. It turns pages, tables and photos of text into text.
+hunyuan ?video => Tencent's video model. It makes short clips from words or a picture.
+hunyuan3d => Tencent's maker of 3D models: one picture in, a textured 3D object out. For games and 3D printing.
+hy-world => Tencent's model that builds whole 3D worlds from words, pictures or video.
+step-?audio => A speech model by StepFun that listens and talks back directly, and understands sounds.
+step3-vl => A 10B model by StepFun that understands pictures and answers questions about them.
+step[- ]3\. => Step Flash by StepFun, a large but quick reasoning model for agents and code. Needs a great deal of memory.
+got-ocr => A StepFun reader that turns pages, formulas, tables and even sheet music into text.
+mimo-7b => Xiaomi's small reasoning model from 2025, good at maths and code.
+mimo => Xiaomi's large MiMo model for reasoning, code and agents. It needs a server.
+ernie-?\s?4\.5-vl => A Baidu model that understands pictures and thinks before it answers.
+ernie => Baidu's ERNIE for chat and reasoning. The Flash versions are very large and need a server.
+unlimited-svg => A Baidu model that redraws a picture as an SVG vector drawing, which stays sharp at any size.
+unlimited-ocr => Baidu's document reader for very long documents. It turns many pages at once into text.
+qianfan-ocr => Baidu's 4B document reader. It turns pages into text and answers questions about them.
+paddleocr => PaddleOCR by Baidu, a tiny and very exact document reader for over 100 languages, tables and formulas.
+pp-doclayout => A small Baidu model that finds the parts of a page: titles, text, tables, pictures. The first step before reading a document.
+seed-oss => A 36B chat and reasoning model by ByteDance, where you can set how long it thinks.
+seed-coder => ByteDance's small coding model, for writing and completing code.
+seed-x => ByteDance's translation model for 28 languages.
+seedvr => ByteDance's model that restores and enlarges old or blurry video.
+bagel => A ByteDance model that understands, makes and edits pictures in one.
+ui-tars => A ByteDance model that looks at your screen and says where to click. For programs that operate a computer.
+latentsync => ByteDance's lip sync: it makes the mouth in a video match another sound track.
+hyper-sd|sdxl-lightning => A ByteDance add-on that lets Stable Diffusion XL finish a picture in 1 to 8 steps.
+animatediff => A ByteDance add-on that turns Stable Diffusion pictures into very short animations, quickly.
+command[- ]a => Cohere's Command A+, a large model for business tasks: agents, documents and many languages. It needs a server.
+cohere transcribe => Cohere's speech to text for 14 languages, with a time for every word.
+inkling[- ]2[- ]small => Inkling 2 Small by Thinking Machines, for chat, code and pictures. Larger and stronger than the Mini.
+inkling => Inkling 2 Mini by Thinking Machines, an all-round model for chat, code and pictures that fits one graphics card.
+ornith => Ornith, a reasoning and chat model whose makers let it improve itself through training.
+ergo => Ergo by Amazon, a giant model of 1.1 trillion parameters for software work and long agent tasks. It needs a server.
+chronos => Amazon's model that forecasts a series of numbers, such as sales, power use or sensor readings, without training of your own.
+laguna => Laguna S by Poolside, a large model for coding agents and long tasks. Needs a lot of memory.
+flint => Flint by Recursive, a model for coding agents. It has 40 billion parameters, but only 2.5 billion work at a time.
+xing4 => A very large Chinese model for coding and long agent tasks. It needs a server.
+infix => A raw base model, meant for further training. It continues text but does not chat.
+nanbeige => Nanbeige, compact models for reasoning, code and tool use that do well for their size.
+spark-x => Spark-X, small general chat models for modest PCs.
+internlm|intern-s1 => A model by the Shanghai AI Laboratory. InternLM is for chat; Intern-S1 is a very large one for science and pictures.
+internvl => An older model by the Shanghai AI Laboratory that chats about pictures.
+yi-34b => Yi 34B by 01.AI, a strong English and Chinese model from the end of 2023.
+falcon-perception|falcon perception => A small model from Abu Dhabi. Name something in words and it marks every one in the picture.
+falcon => Falcon from Abu Dhabi, among the first large open models, from 2023. Outdated, but part of history.
+bloom => BLOOM, a 176B model in 46 languages, built by over 1,000 researchers in 2022. Historic; it needs a server.
+gpt-j => GPT-J by EleutherAI, an open answer to GPT-3 from 2021. Historic, and a base for experiments.
+tinyllama => TinyLlama, a 1.1B chat model that runs on almost anything. Good for tests, weak at facts.
+zephyr => Zephyr by Hugging Face, a friendly chat model based on Mistral 7B, from 2023.
+sabi-noema => A chat and coding model by Sabi, with a focus on short answers and on saying when it does not know.
+relic-y2k => A 20B chat model that has only read texts from before the year 2000. It knows nothing of the 21st century.
+loyal-6gb => A 27B assistant squeezed into about 6 GB, so it runs on ordinary PCs. It can think and use tools.
+smolswarm => A 9B model by Hugging Face trained to work in a team of several copies on one problem.
+bonsai => Ternary Bonsai by PrismML: a 27B model shrunk to about a ninth of its size, made for agents on small cards.
+bitnet => A Microsoft model whose numbers are only -1, 0 or 1, so it runs fast on an ordinary processor. It needs its own runner.
+flung => A model by Black Forest Labs that writes 128 words at a time and then refines them. Very fast, and experimental.
+# -- NVIDIA
+nemotron-?\s?.*(asr|transcribe) => NVIDIA's speech to text. It writes speech down live or from a recording.
+nemotron 3 diarization => An NVIDIA model that tells who spoke when, for up to eight speakers, live or from a recording.
+nemotron parse => An NVIDIA document reader. It finds text, tables and pictures on a page, with their places and reading order.
+nemotron-3-nano-omni => An NVIDIA model that understands text, pictures, video and sound, and thinks before it answers.
+nemotron-3\.5-decision => An NVIDIA model that makes quick choices for AI agents, in place of long answers.
+nemotron cascade => An NVIDIA model for coding agents and reasoning. Only 3 of its 30 billion parameters work at a time.
+nemotron-3-(super|ultra) => NVIDIA's large Nemotron 3 for agents and reasoning. It needs several cards or a server.
+nemotron => NVIDIA's Nemotron, quick reasoning and chat models for agents. The Nano and Lightning sizes fit one graphics card.
+parakeet => NVIDIA's very fast speech to text. It writes down an hour of speech in seconds on a good card. Version 3 knows 25 European languages.
+canary => NVIDIA's speech to text that also translates between English and other European languages.
+nv-embed => NVIDIA's large search model for documents. Very exact, but heavy.
+riva translate => NVIDIA's translator between English and 36 other languages.
+gr00t => NVIDIA's model that lets humanoid robots understand a task and move. For robot builders.
+alpamayo => An NVIDIA research model for self-driving cars that explains its decisions step by step.
+cosmos => NVIDIA's world model. It predicts how a scene goes on, to train robots and cars in simulation.
+locateanything => An NVIDIA model that finds what you name in a picture and marks the exact spot.
+kumo => An NVIDIA model for tables. Give it example rows and it predicts the missing column for new ones.
+fourcastnet => NVIDIA's world weather model that calculates many possible forecasts at once. For research, not for safety decisions.
+# -- Microsoft
+phi-4-multimodal => A small Microsoft model that understands text, pictures and speech together.
+phi-4-mini|phi-4 mini => Microsoft's small Phi-4 for chat, maths and logic on modest PCs.
+phi-4 => Microsoft's 14B Phi-4, strong at reasoning and maths for its size.
+phi-?(1|2|3) => Phi, Microsoft's early series of small models that showed how far good training texts go. For chat and logic on modest PCs.
+florence => A small Microsoft model that describes pictures, finds objects and reads text, all in one.
+omniparser => A Microsoft model that finds the buttons and fields in a picture of a screen, for programs that operate a computer.
+trellis\.2 => Microsoft's TRELLIS.2 turns one picture into a detailed, textured 3D model for games and 3D printing.
+trellis => Microsoft's TRELLIS makes 3D models from a picture or from words, for games and 3D printing.
+vibevoice.*asr => Microsoft's speech to text for recordings of up to an hour. It notes who said what, and when.
+vibevoice => Microsoft's text to speech for long talks and podcasts. The Realtime version starts speaking almost at once.
+speecht5 => An older, small Microsoft text to speech model for English.
+moge => A Microsoft model that works out the 3D shape of a scene from one photo.
+aurora => Microsoft's weather model, also for ocean waves and air quality. For research, not for safety decisions.
+trocr => A small Microsoft model that reads single lines of handwriting.
+table-transformer => A Microsoft model that finds tables in documents, or their rows and columns.
+layoutlm => A Microsoft model that understands forms and invoices from their text and layout. A base for training.
+deberta => A Microsoft language model that sorts and labels text. It cannot chat; it is a base for training.
+dialogpt => An early Microsoft chat model from 2019. Historic, and good for learning.
+harrier => A Microsoft search model that finds texts with the same meaning in many languages.
+codebert => A Microsoft model that turns code into features, to search or compare code.
+biogpt => A Microsoft model that writes and completes biomedical text. For research.
+biomedclip => A Microsoft model that matches medical pictures with text. For research.
+biomed(nlp|bert) => A Microsoft language model trained on medical papers. It labels and sorts text; it cannot chat.
+resnet-50 => A classic model that says what is in a picture. Small, quick and a base for training.
+# -- IBM, Apple, Hugging Face, Liquid and other smaller models
+granite docling|granite-docling|smoldocling => A tiny model that turns pages of documents into clean text with tables, formulas and layout.
+granite.*speech => IBM's speech to text, which can also translate speech.
+granite vision => IBM's small model that reads charts, tables and forms in pictures.
+granite guardian => IBM's safety filter. It checks questions and answers for harmful or made-up content.
+granite timeseries|granite-timeseries => IBM's tiny model that forecasts a series of numbers, even on a processor.
+granite weather => An IBM model that makes coarse weather maps finer. For research.
+granite biomass => An IBM and NASA model that estimates the amount of vegetation from satellite pictures.
+granite land => An IBM model that estimates the temperature of the ground from satellite pictures.
+granite => IBM's Granite, small business models for chat, tools and documents, trained on carefully chosen texts.
+fastvlm => Apple's very quick small model that describes pictures.
+depthpro => Apple's model that measures depth in one photo, sharp down to single hairs.
+\bsharp\b => Apple's model that turns one photo into a 3D scene you can look around in, in under a second.
+flito => Apple's very quick model that turns one picture into a 3D object.
+smolvlm => A tiny Hugging Face model that describes pictures and short videos, even on weak PCs.
+smolvla => A small Hugging Face model that controls a robot arm from camera pictures and words.
+smollm => Tiny chat models by Hugging Face with fully open training. For weak PCs, phones and experiments.
+lfm3-(omni|audio) => A small model by Liquid AI that listens and speaks. The Omni version also understands pictures and video.
+lfm.*vl => A small model by Liquid AI that understands pictures, made for phones and weak PCs.
+lfm => Liquid AI's small, very quick chat models for laptops, phones and processors.
+^d1-|liquidai/d1 => A decision model by Liquid AI. Give it facts or a picture and a question, and it returns a choice with its certainty, not a text.
+clef => Cloudflare's decision model. It answers with a choice in place of a text, for sorting and checking.
+minicpm-ocr => A small document reader by OpenBMB that turns pages into text, tables and formulas.
+minicpm-o => A small OpenBMB model that sees, listens and speaks, almost like a video call.
+minicpm-?v => MiniCPM-V by OpenBMB, small models that understand pictures and video well for their size.
+minicpm => MiniCPM by OpenBMB, small chat models made for laptops and phones.
+voxcpm => VoxCPM by OpenBMB, natural text to speech in 30 languages. It copies a voice or invents one from a description.
+\bolmo.*math => A research version of Olmo by the Allen Institute, trained on maths alone.
+\bolmo-?earth => A model by the Allen Institute that reads satellite pictures over time, for forests, crops and maps.
+\bolmo => Olmo 3 by the Allen Institute. Everything about it is open, also the training texts. For chat, reasoning and research.
+molmo => Molmo by the Allen Institute, which describes pictures and can point at things in them.
+moondream => A tiny model that describes pictures and finds objects, even on weak PCs.
+moss-?image => A picture model by OpenMOSS that also takes tags or a layout as instructions.
+moss-?tts => Text to speech by OpenMOSS that copies a voice from a short recording and handles long texts.
+moss-?sound => A model by OpenMOSS that makes sound effects from words: steps, doors, weather, engines.
+higgs => Higgs TTS by Boson AI, lively speech in over 100 languages, with voice copying and control over mood.
+s2-pro|fish drama|drama-3 => Fish Audio's expressive text to speech. You steer mood and pace, and several speakers can talk.
+readerlm => A small model by Jina that turns web pages into clean Markdown text.
+jina-clip => A Jina model that puts pictures and text into one search index.
+jina-embeddings-v4 => A Jina search model for text, pictures and scanned pages in many languages.
+jina-reranker => The second step of a search, by Jina: it puts the best results on top.
+jina-embeddings => A Jina search model that finds texts with the same meaning, also in long documents.
+mirage => A small vision model by Cactus that describes pictures and pulls facts out of them. It needs its own runner.
+fuyu => Fuyu by Adept, an early model from 2023 that reads screens, charts and pictures.
+blip => A Salesforce model that writes captions for pictures and answers simple questions about them.
+nanonets => A small document reader that turns pages into clean Markdown, also signatures and check boxes.
+dots\.ocr => A small document reader that finds the layout and the text of a page in one go, in many languages.
+chandra => Chandra by Datalab, a document reader that keeps the layout and reads handwriting, tables and forms.
+lumine2 => A model that plays video games: it watches the screen and uses keyboard and mouse.
+dust-research => A model that writes small programs for 3D objects from a picture or words, so sizes and parts stay editable.
+smol-tools => A small community model trained to call tools reliably, for agents on modest PCs.
+agents-a1 => A small model for agents that search, use tools and solve science questions.
+kimina => A model that writes maths proofs a computer can check, in the language Lean 4.
+llm4decompile => Turns machine code back into readable C code. A helper for reverse engineering, next to Ghidra.
+foundation-sec => Cisco's model trained on security texts, for analysing threats, weaknesses and logs.
+# -- pictures
+juggernaut => Juggernaut XL, one of the best-liked Stable Diffusion XL variants for realistic photos.
+pixel art => An add-on for Z-Image Turbo that draws pixel art for games.
+z-image.*controlnet => An add-on that steers Z-Image Turbo with a sketch, a pose, outlines or a depth picture.
+z-image => Z-Image by Alibaba's Tongyi team, a compact picture model with very realistic results. The Turbo version needs only 8 steps.
+flux\.1 controlnet upscaler => An add-on for FLUX.1 dev that enlarges pictures and adds detail.
+flux\.1 controlnet => An add-on that steers FLUX.1 dev with outlines, depth, a pose or a blurred picture.
+flux ip-adapter => An add-on that lets FLUX.1 dev copy the style or subject of an example picture.
+flux.*kontext => FLUX.1 Kontext by Black Forest Labs. It changes a picture as you describe, and keeps people and objects the same.
+flux.*schnell => The quick FLUX.1 by Black Forest Labs. It makes a good picture in 1 to 4 steps.
+flux[-. ]?1 => FLUX.1 dev by Black Forest Labs, a well-known picture model with good hands, text and detail, and many add-ons.
+flux ?3|flux-3 => FLUX 3 Klein by Black Forest Labs, a compact model that makes and edits pictures.
+flux.*klein => FLUX.2 klein by Black Forest Labs, a small, quick model that makes and edits pictures on ordinary cards. The base version is meant for training.
+flux[-. ]?2 => FLUX.2 dev by Black Forest Labs, a large model for detailed pictures and edits with several example pictures.
+hidream => HiDream by HiDream.ai, a large picture model that follows long descriptions well.
+lumina-image => Lumina Image 2, a small picture model that understands long descriptions.
+krea => Krea 2 by Krea, a picture model with an eye for style. The Raw version is meant for training your own.
+ideogram => Ideogram 4, a picture model known for posters, logos and text in pictures.
+sdxl vae|sdxl-vae => The part of Stable Diffusion XL that turns its result into pixels. The fp16 version avoids black pictures.
+sd-vae => An improved part of Stable Diffusion 1.x that turns its result into pixels, for better faces.
+control-?lora => Small add-ons by Stability AI that steer Stable Diffusion XL with depth, outlines or a sketch.
+controlnet.*tile => An add-on for Stable Diffusion XL that adds detail while the picture is enlarged.
+controlnet.*canny => An add-on that makes Stable Diffusion XL follow the outlines of an example picture.
+controlnet.*depth => An add-on that makes Stable Diffusion XL follow the depth of an example picture.
+controlnet.*openpose => An add-on that puts people in Stable Diffusion XL pictures into the pose you show.
+controlnet union sdxl => One add-on that steers Stable Diffusion XL with many kinds of examples: pose, depth, outlines, sketch.
+controlnet => The original ControlNet add-ons, which steer Stable Diffusion 1.5 with a pose, outlines, depth or a sketch.
+ip-adapter => An add-on that lets Stable Diffusion copy the style or face of an example picture.
+lcm-lora => An add-on that lets Stable Diffusion XL finish a picture in 4 to 8 steps.
+stable-diffusion-x4 => A Stability AI model that enlarges pictures four times with the help of a description.
+stable-video => Stability AI's first video model. It brings a still picture to life for a few seconds.
+stable-?diffusion-?\s?3 => Stable Diffusion 3.5 by Stability AI, better with text in pictures and long descriptions than SDXL.
+stable-?diffusion-xl-refiner => The optional second step of Stable Diffusion XL that adds fine detail.
+sdxl-turbo|sd-turbo => A quick Stable Diffusion by Stability AI that makes a picture in a single step.
+stable.diffusion.xl|sdxl => Stable Diffusion XL by Stability AI, the picture model with the largest choice of styles and add-ons.
+stable-cascade => An experimental picture model by Stability AI that works in three stages.
+comfy-tatami => Add-ons for Qwen-Image-Edit that turn a texture picture into the material maps games need: colour, height, normal and shine.
+real-?esrgan => Real-ESRGAN enlarges pictures two to four times and removes blur and noise.
+kandinsky => Kandinsky ImageSR enlarges pictures two or four times and adds clean detail.
+birefnet => BiRefNet cuts the subject out of a photo with very clean edges, also hair.
+rmbg => Background removal by BRIA. It cuts people and products out of photos with clean edges.
+ben3 => BEN3 removes the background from pictures and video.
+# -- video
+wan.*text encoder => The part that reads your words for the Wan video models. Wan does not work without it.
+wan.*animate => Wan 2.2 Animate by Alibaba. It gives a character the movements of a person in another video.
+wan.*s2v => Wan 2.2 by Alibaba, this version makes a person in a picture speak or sing to a sound track.
+wan.*vace => Wan 2.1 VACE by Alibaba edits video: replace things, extend the picture, follow an example.
+wan.*flf2v => Wan 2.1 by Alibaba. You give the first and the last picture, and it makes the video between them.
+wan => Wan by Alibaba, among the best open video models. It makes clips of about five seconds from words or a picture.
+ltx.*detailer => An add-on that sharpens the detail in LTX videos.
+ltx[- ]?-?2 => LTX 2 by Lightricks makes video together with matching sound, from words or a picture. Quick for its size.
+ltx => LTX-Video by Lightricks, a fast model that makes short clips from words or a picture.
+mochi => Mochi 1 by Genmo, a video model with natural movement.
+sulphur => Sulphur 2, a community version of LTX 2.3 that makes video from words or a picture with fewer limits.
+relayvsr => RelayVSR enlarges video and makes it sharper, frame by frame without flicker.
+longcat => Meituan's model that turns one picture and a sound track into a talking person.
+infinitetalk => InfiniteTalk makes a person in a video speak a new sound track, with matching lips, head and gestures, at any length.
+musetalk => MuseTalk by Tencent makes the lips in a video match another sound track, nearly live.
+# -- speech and music
+kokoro => Kokoro, a tiny text to speech model with natural voices that runs quickly even on a processor.
+chatterbox => Chatterbox by Resemble AI, text to speech that copies a voice from a few seconds of sound and lets you set the emotion.
+xtts => XTTS by Coqui, a well-known text to speech that copies a voice in 17 languages.
+f5-tts => F5-TTS copies a voice from a short recording and reads your text with it.
+kyutai tts|tts-1\.6b => Kyutai's text to speech for English and French that starts speaking while the text still arrives.
+\bdia\b => Dia by Nari Labs turns a script into a conversation between two people, with laughs and pauses.
+orpheus => Orpheus by Canopy Labs, expressive English speech with laughs, sighs and emotion.
+neutts => NeuTTS Air, small text to speech with voice copying that runs on phones and laptops.
+omnivoice => OmniVoice, text to speech with voice copying in over 600 languages.
+cosyvoice => CosyVoice by Alibaba, text to speech with voice copying in several languages and dialects.
+sensevoice|fun-asr => Alibaba's quick speech to text, strong in Chinese, English, Japanese and Korean.
+supertonic => Supertonic, very small and fast text to speech that runs on the device itself.
+breeze-tts => Breeze TTS, text to speech for research and personal use.
+maya1 => Maya-1 speaks in a voice that you describe in words, with emotions such as laughing or whispering.
+caramel => Caramel 2, small and natural English text to speech for ordinary PCs.
+chattts => ChatTTS, text to speech for conversations, in English and Chinese.
+bark => Bark by Suno makes speech, but also laughter, music and sounds. Playful, and hard to control.
+moshi => Moshi by Kyutai, a model you talk with live: it listens and speaks at the same time.
+\bmimi\b => Mimi by Kyutai packs sound into very few numbers. A building block of speech models.
+ace-?(step|music) => ACE-Step makes whole songs with or without singing from a description and lyrics, in seconds.
+yue => YuE 2 makes complete songs with singing from your lyrics and a style, and lets you change melody and chords.
+stable audio => Stable Audio by Stability AI makes music and sound effects from words.
+pyannote segmentation => A part of the pyannote tool for finding who spoke when. The complete tool needs it.
+wespeaker => A part of the pyannote tool that tells voices apart. The complete tool needs it.
+pyannote => pyannote tells who spoke when in a recording. Often used together with Whisper.
+# -- 3D, depth, objects, robots
+unirig => UniRig puts a skeleton into a 3D character, so that it can be animated.
+triposr => TripoSR makes a simple 3D model from one picture in under a second.
+stable fast 3d => Stability AI's quick maker of textured 3D models from one picture.
+stable point aware => Stability AI's maker of 3D models from one picture, with points you can move to correct the shape.
+direct3d => Direct3D makes detailed 3D shapes from one picture.
+instantmesh => InstantMesh by Tencent makes a 3D model from one picture in about ten seconds.
+depth[- ]anything => Depth Anything measures how far everything in a photo is. For 3D effects, maps and robots.
+clipseg => CLIPSeg marks the part of a picture that you describe in words.
+thermal object => A small detector that finds and marks objects in infrared pictures.
+yolo => YOLO finds and names objects in pictures and live video, very fast. The usual choice for cameras.
+openvla => OpenVLA lets a robot arm follow spoken or written tasks. For robot builders.
+pi0 => pi0.5 by Physical Intelligence, a model that lets robots do household tasks. For robot builders.
+# -- search
+bge-?\s?reranker => The second step of a document search, by BAAI: it puts the best results on top.
+bge-m3 => BGE-M3 by BAAI, a favourite search model for documents in over 100 languages.
+bge => BGE by BAAI, a widely used search model that finds texts with the same meaning.
+all-minilm|all-mpnet|paraphrase-multi|labse => A classic small search model that finds sentences with the same meaning. Runs quickly on a processor.
+nomic|modernbert-embed => A search model by Nomic that finds texts with the same meaning, also in long documents. Fully open.
+gte-multi.*rerank => The second step of a search, by Alibaba: it puts the best results on top, in over 70 languages.
+gte-multi => A search model by Alibaba for over 70 languages.
+mxbai => A search model by Mixedbread for English documents.
+arctic embed => A search model by Snowflake that finds text with the same meaning in many languages.
+colbert => A tiny search model that compares word by word, so it finds exact passages well.
+e5- => E5 by Microsoft researchers, a widely used search model. The multilingual ones know about 100 languages.
+# -- science, weather, satellites
+climategpt => A chat model trained on climate science, for questions about climate and policy.
+climatebert => A small model that sorts and labels texts about climate. It cannot chat.
+aifs => The AI weather model of the European weather centre ECMWF. It predicts the world's weather for days ahead. For research, not for safety decisions.
+prithvi wxc|prithvi-wxc => A weather and climate model by IBM and NASA, a base for research on storms, wind and air.
+prithvi.*flood => A model by IBM and NASA that marks flooded land in satellite pictures.
+prithvi => A model by IBM and NASA that reads satellite pictures, a base for maps of crops, fires and floods.
+terramind => A model by IBM and ESA that combines radar and normal satellite pictures.
+clay => Clay, an open model that turns satellite pictures into features for searching and mapping.
+satlas => Models by the Allen Institute that find buildings, roads and more in aerial and satellite pictures.
+remoteclip => RemoteCLIP searches satellite and aerial pictures with words.
+prott5|protbert => A model that turns protein sequences into features. For biology research.
+dnabert => DNABERT-2 reads DNA sequences, to find genes and other signals. For research.
+evo 2 => Evo 2 by the Arc Institute, a model that reads and writes DNA. For research.
+geneformer => Geneformer learns from the gene activity of millions of cells, for research into diseases.
+openmed => A small model that marks medical words in text, such as diseases or chemicals.
+bioclip => BioCLIP 2 recognises animals, plants and fungi in photos, across the tree of life.
+chemberta => ChemBERTa reads molecules written as text and predicts their properties. For research.
+chemllm => ChemLLM, a chat model for questions about chemistry.
+'@
+    other = @'
+# The same for software and knowledge packs. Looked for in the name only.
+# -- software
+^ghidra$ => The free reverse engineering tool of the American NSA. It turns programs back into readable code.
+^llama\.cpp$ => The engine behind most local AI apps. It runs GGUF models on graphics cards and on ordinary processors, from the command line or as a server.
+^ollama$ => Runs models with one short command and offers them to other programs. Easy to start with, and many apps connect to it.
+^comfyui$ => The leading tool for making pictures and video on your own PC. You connect blocks to a workflow, and ready-made workflows are included.
+^vllm$ => A very fast server for original models, made for many requests at once. It runs on Linux, so on Windows it needs WSL.
+^whisper\.cpp$ => Runs the Whisper speech-to-text models without Python, also on an ordinary processor.
+^huggingface_hub$ => The official command line tool to fetch and manage models from Hugging Face.
+^godot$ => A free, complete program for making 2D and 3D games.
+^blender$ => The free program for 3D models, animation, video editing and rendering.
+^comfyui-gguf => An add-on that lets ComfyUI open GGUF picture and video models, which need less video memory.
+^koboldcpp$ => One single file that runs GGUF models with its own chat page. Nothing to install, and popular for stories and roleplay.
+^llmfit$ => Looks at your PC and tells which models will run well on it.
+^aria2$ => A download program that fetches one file over many connections. This app uses it as one of its engines.
+^huggingfacemodeldownloader$ => A quick downloader for Hugging Face. This app uses it as its normal engine.
+^par2cmdline => Makes repair data, so that a file with damaged parts can be mended without downloading it again. This app uses it for Add repair data.
+^modelscan$ => Checks model files for hidden harmful code before you open them.
+^python 3 => The programming language that most AI tools are written in. Many of them need it.
+^git for windows => Fetches the source of programs and keeps them up to date. Many AI tools need it to install.
+^nvidia graphics driver => The driver for NVIDIA cards. Without a recent one, AI programs cannot use the card.
+^cuda toolkit => NVIDIA's tools for programs that calculate on the graphics card. Only needed to build or train; most apps bring what they need.
+^amd hip sdk => AMD's tools for programs that calculate on a Radeon card. Only needed to build or train; most apps bring what they need.
+^visual c\+\+ => Small Microsoft files that many Windows programs need to start.
+^uv$ => Installs Python and Python packages many times faster than the usual tool.
+^7-zip$ => Opens and makes .7z, .zip and many other packed files. Free and small.
+^ffmpeg => The standard tool to convert, cut and join sound and video. Many AI video and speech tools need it.
+^docker desktop => Runs programs in closed boxes called containers. Several servers and web apps in this list are easiest to install with it.
+^windows subsystem => Runs Linux inside Windows. Needed for tools that only exist for Linux, such as vLLM.
+^lm studio => A friendly desktop app to find, load and chat with GGUF models. The easiest start for most people.
+^jan$ => A simple chat app that works fully offline, with open source.
+^text-generation-webui$ => A web page for chatting with models of nearly every format, with many settings and add-ons.
+^open webui => A chat page in your browser for Ollama and other servers, with accounts, documents and web search.
+^llamafile$ => Packs a model and its runner into one file that starts with a double click.
+^gpt4all$ => A chat app for offline use that can also answer from your own documents.
+^anythingllm => A desktop app that answers questions from your own files, and can use tools and agents.
+^sillytavern$ => A chat page made for roleplay with characters and stories. It needs a model server such as KoboldCpp next to it.
+^aider$ => A coding helper in the terminal that changes the files of your project and records each step in Git.
+^unsloth studio => A web page to run models and to train them on your own examples with less memory.
+^stable diffusion webui forge => A picture maker in the browser with simple buttons, tuned for cards with little memory.
+^invokeai$ => A picture maker with a canvas to paint on, extend and correct parts of an image.
+^swarmui$ => An easy page on top of ComfyUI, for pictures and video without connecting blocks.
+^fooocus$ => The simplest picture maker: type what you want and press a button. It uses Stable Diffusion XL.
+^comfyui-manager$|^comfyui manager$ => Adds a button to ComfyUI that finds, installs and updates add-ons and missing parts.
+^stable-diffusion\.cpp$ => Makes pictures without Python, from the command line, on nearly any graphics card.
+^faster-whisper$ => A Python tool that writes speech down several times faster than the original Whisper.
+^piper$ => Small, quick text to speech that works offline, even on a Raspberry Pi.
+^buzz$ => A desktop app that writes down and translates recordings with Whisper.
+^text embeddings inference$ => A server for search models, for programs that look through many documents.
+^sentence-transformers$ => The Python toolkit for search models: compare texts by meaning, sort them, find similar ones.
+^lemonade server => AMD's local AI server for chat, pictures and speech. It also uses the AI part of Ryzen processors.
+^localai$ => A server on your own PC that answers like the OpenAI service, for text, pictures and sound.
+^exllamav3$ => A fast runner for models in the EXL3 format on NVIDIA cards.
+^sglang$ => A very fast model server for many requests at once. Linux, or WSL on Windows.
+^ai-toolkit$ => Trains your own add-ons for picture and video models, for example a person or a style.
+^onetrainer$ => A desktop program to train your own picture add-ons, with many presets.
+^cline$ => A coding agent inside VS Code. It plans, edits files and runs commands after you agree.
+^msty$ => A polished chat app for local and online models, side by side.
+^mcp reference servers => Sample connections that let an AI model use files, Git, web pages and a memory.
+^anthropic agent skills => Examples of skills: folders with instructions that teach an AI agent a task.
+^superpowers skills => A set of skills that teach coding agents to plan, test and check their work.
+^hugging face skills => Skills that teach coding agents to work with Hugging Face: models, data and training.
+^hugging face mcp => Lets an AI model search Hugging Face for models, data and apps.
+^github mcp => Lets an AI model read code, issues and pull requests on GitHub.
+^ghidramcp$ => Connects an AI model to Ghidra, so it can help explain and rename decompiled code.
+^ida pro mcp => Connects an AI model to IDA Pro, a paid reverse engineering program.
+^godot mcp => Lets an AI model start Godot, run your game and read its errors.
+^mcp for blender => Lets an AI model build and change scenes in Blender.
+^comfyui mcp => Lets an AI model make pictures and video through ComfyUI.
+^playwright mcp => Lets an AI model use a web browser: open pages, click and fill in forms.
+^fastmcp$ => A Python toolkit to build your own connections between AI models and programs.
+^mcp client for ollama => Lets local models in Ollama use MCP tools, from the terminal.
+^awesome mcp => A long list of tools and services that AI models can connect to.
+^strata$ => Runs models that are larger than your graphics card by keeping only the needed parts on it.
+^llama-swap$ => Sits in front of llama.cpp and loads the right model whenever a program asks for it.
+^ik_llama\.cpp$ => A variant of llama.cpp that is quicker when a model is split between graphics card and processor.
+^tabbyapi$ => A small server for models in the EXL2 and EXL3 formats.
+^ktransformers$ => Runs very large models on one graphics card plus a lot of normal memory.
+^openvino$ => Intel's toolkit to run models quickly on Intel processors, graphics and AI chips.
+^geniex$ => Qualcomm's runner for models on PCs with a Snapdragon processor.
+^foundry local => Microsoft's runner that picks the right version of a model for your hardware.
+^onnx runtime genai => Microsoft's engine for language models in the ONNX format, for use inside other programs.
+^mnn$ => Alibaba's small, quick engine for models on phones and PCs.
+^litert-lm$ => Google's engine for small models on phones, PCs and devices.
+^bitnet$ => Microsoft's runner for 1-bit models, which are fast on an ordinary processor.
+^exo$ => Joins several computers in your home, so that together they run a model too big for one.
+^distributed-llama$ => Splits a model over several computers in your network.
+^openllm$ => Starts a model as a server with one command, for use by other programs.
+^lmdeploy$ => A quick model server with tools to shrink models. Linux, or WSL on Windows.
+^lmcache$ => Keeps what a server has already read, so that long chats and documents answer sooner. An add-on for vLLM.
+^tensorrt llm => NVIDIA's own engine, the fastest on its cards, but with more work to set up.
+^cherry studio => A desktop chat app for local and online models, with ready-made assistants and documents.
+^librechat$ => A chat page for your own server, with several users and many model services.
+^lobehub$ => A good-looking chat app with agents, documents and add-ons.
+^chatbox$ => A light desktop chat app for local and online models.
+^page assist => A browser add-on that chats with local models next to the page you are reading.
+^khoj$ => A personal assistant that searches your notes and files, and the web.
+^onyx$ => Searches and chats over the documents of a team, with connections to many services.
+^ragflow$ => Answers questions from complicated documents and shows where the answer stands.
+^privategpt$ => Chat with your own documents without sending them anywhere.
+^dify$ => Builds AI apps and workflows in the browser by connecting blocks.
+^langflow$ => Builds AI workflows in the browser with drag and drop, and turns them into a service.
+^n8n$ => Automates tasks between programs and services, with AI steps where you want them.
+^opencode$ => An open coding agent for the terminal that works with local and online models.
+^goose$ => An open agent that carries out tasks on your PC with tools you allow.
+^openhands$ => An agent that writes, runs and tests code by itself in a closed box.
+^crush$ => A good-looking coding agent for the terminal.
+^kilo code => A coding agent for VS Code and other editors.
+^qwen code => A coding agent for the terminal, tuned for Qwen models.
+^zed$ => A very fast code editor that can use local models.
+^llama\.vscode$ => Completes your code in VS Code while you type, with a local model.
+^openclaw$ => A personal agent that you talk to through your messenger. It can act for you, so give it few rights.
+^stability matrix => Installs and updates ComfyUI, Forge and other picture tools, and shares models between them.
+^pinokio$ => Installs AI apps with one click, each in its own folder.
+^krita ai diffusion => Adds AI painting to the free drawing program Krita.
+^framepack$ => Makes videos of a minute or longer from one picture, on a card with only 6 GB.
+^sd\.next$ => A page in the browser for pictures and video that supports many models and all kinds of cards.
+^upscayl$ => A simple app that enlarges pictures and makes them sharper.
+^video2x$ => Enlarges video and adds pictures in between for smoother motion.
+^rife ncnn => Calculates pictures in between, so that video moves more smoothly.
+^subtitle edit => Makes, times and translates subtitles, and can write them itself with Whisper.
+^handy$ => Press a key, speak, and your words are typed into any program. Works offline.
+^vibe$ => Writes down sound and video files offline, with a simple window.
+^whisperx$ => Writes down recordings with exact word times and with the speakers kept apart.
+^sherpa-onnx$ => Offline tools for speech: to text, from text and telling speakers apart, for many devices.
+^tts webui => One page in the browser for many text-to-speech and music models.
+^ultimate vocal remover => Splits a song into voice and instruments.
+^docling$ => Turns PDF, Word and other documents into clean text, with tables and formulas.
+^mineru$ => Turns difficult PDFs, such as scientific papers, into clean text.
+^markitdown$ => A small Microsoft tool that turns Office files, PDFs and more into Markdown text.
+^ocrmypdf$ => Adds a text layer to scanned PDFs, so that you can search and copy.
+^tesseract => The classic free text reader for scans, in over 100 languages.
+^paperless-ngx$ => Keeps your scanned paper in order: reads it, tags it and makes it searchable.
+^llamafactory$ => Trains language models on your own examples, with a page in the browser.
+^axolotl$ => Trains language models from one settings file. For people with some experience.
+^sd-scripts$ => The training scripts behind most Stable Diffusion and FLUX add-ons.
+^mergekit$ => Mixes several language models into a new one, without training.
+^llm compressor => Shrinks models so that vLLM runs them with less memory.
+^lm evaluation harness => Tests language models with hundreds of standard exams, to compare them.
+^netron$ => Shows what is inside a model file as a picture.
+^libre hardware monitor => Shows temperatures, fans and load of your PC.
+^qdrant$|^chroma$ => A database that finds texts or pictures by meaning. A building block for document search.
+^searxng$ => Your own web search page that asks many search engines without following you.
+^kiwix reader => Opens the offline packs in this list, such as Wikipedia. Every pack that ends in .zim needs it.
+^opencpn$ => A free chart plotter for boats. It opens the NOAA charts in this list and shows your position with a GPS.
+^zeal$ => Shows programming manuals offline, with a quick search.
+^qgis$ => The free program for maps. It opens OpenStreetMap files, NOAA charts and satellite pictures.
+^calibre$ => Keeps, converts and reads e-books, and sends them to your reader.
+^kolibri$ => An offline school with lessons, videos and exercises for a whole class.
+^project nomad => Your own offline server with Wikipedia, maps, courses and AI chat, for places without internet.
+^archivebox$ => Saves web pages completely, so that you can still read them when they are gone.
+^zimit$ => Turns a web site into a .zim pack that Kiwix can open.
+^ubuntu.*server => Ubuntu Linux for servers, without a desktop. The version with years of updates.
+^ubuntu => Ubuntu, a friendly Linux with a desktop. The version with years of updates.
+^debian, live => Debian Linux that starts from a USB stick without changing the PC. Also good for rescuing files.
+^debian => The first installation disc of Debian Linux. Enough to install a working system without internet.
+^alpine => A tiny, careful Linux for servers, routers and containers.
+^arch linux$ => A Linux you put together yourself. The installation needs internet.
+^pytorch.*processor => The engine that most AI tools run on, in the version for ordinary processors. For an installation without internet.
+^pytorch => The engine that most AI tools run on, in the version for NVIDIA cards. For an installation without internet.
+^miniforge$ => Python with a package manager that also handles difficult scientific packages.
+^ventoy$ => Prepares a USB stick once; after that you copy ISO files onto it and choose at the start.
+^rufus$ => Writes one ISO file to a USB stick, so that a PC can start from it.
+# -- knowledge
+^wikipedia english with pictures => All of English Wikipedia with its pictures, to read offline.
+^wikipedia english text only => All articles of English Wikipedia without pictures, in much less space.
+^wikipedia english introductions => Only the first paragraphs of every English Wikipedia article. Small, and good for looking things up.
+^wikipedia top million => The million most-read articles of English Wikipedia with pictures.
+^wikipedia medicine => The medical articles of Wikipedia with pictures. It does not replace a doctor.
+^wikipedia as a dataset => Wikipedia in all languages as plain text, for training and research.
+^wikipedia => The part of English Wikipedia on this subject, with pictures.
+^wiktionary => A large English dictionary with meanings, pronunciation and origins of words.
+^wikivoyage => A free travel guide for the whole world.
+^wikisource => Historic texts: speeches, laws, letters and old books.
+^wikiquote => Quotations of well-known people, with their sources.
+^project gutenberg => More than 70,000 free e-books whose copyright has ended.
+^gutenberg => Free e-books on this subject whose copyright has ended.
+^openstax => Complete, modern college textbooks as PDF, free to use. You choose the titles.
+^wikibooks => Free textbooks and guides written by volunteers.
+^wikiversity => Free courses and learning material written by volunteers.
+^libretexts => Free college textbooks on this subject, checked by teachers.
+^crash course => Short, lively video lessons on history, science and many other subjects.
+^ted talks => Recorded TED talks on this subject, with subtitles.
+^phet => Interactive experiments for physics, chemistry and maths, by the University of Colorado.
+^ifixit => Step-by-step repair guides with photos, for phones, computers, appliances and cars.
+^stack overflow => Questions and answers about programming, from the largest site of its kind.
+^super user => Questions and answers about Windows, Mac, Linux and computer hardware.
+^ask ubuntu => Questions and answers about Ubuntu Linux.
+^server fault => Questions and answers for people who run servers and networks.
+stack exchange => Questions and answers on this subject, written and rated by people who know it.
+^devdocs => The complete manual on this subject, to search and read offline.
+^arch linux wiki => The best-known Linux handbook. Useful for every Linux, not only Arch.
+^medlineplus => Health information in plain words by the US National Library of Medicine. It does not replace a doctor.
+^cdc travel => Health advice for travellers by the US health agency CDC, country by country.
+^nhs medicines => The British health service explains medicines: uses, doses and side effects. It does not replace a doctor.
+^military medicine => US military handbooks on treating injuries and illness in the field.
+^us army => Public US Army manuals on survival, first aid, engineering and much more.
+^appropedia => How to build and repair with simple means: water, energy, food and shelter.
+^arxiv metadata => Titles, authors and summaries of all papers on arXiv, to search through.
+^arxiv papers => The full text of arXiv papers with an open licence.
+^noaa charts => Official electronic charts of US waters by NOAA, for this area. NOAA renews them often, so fetch them again before you sail by them.
+^coast pilot => The official NOAA book for this coast: harbours, currents, bridges, rules and dangers that a chart cannot show.
+^openstreetmap => The map data of this area from OpenStreetMap: roads, buildings, paths and places.
+^smoltalk|^tulu|^openhermes|^ultrachat => Example conversations for teaching a language model to chat.
+^openassistant => Conversations written and rated by volunteers, for teaching a language model to chat.
+^dolly => 15,000 tasks and answers written by people at Databricks, for teaching a language model.
+^openorca => Questions with explained answers, for teaching a language model to reason.
+^tinystories => Very simple short stories, enough to train a tiny language model yourself.
+^wikitext => Clean Wikipedia text that is often used to test language models.
+^cosmopedia => Textbooks and stories written by an AI model, for training language models.
+^comma => A very large collection of text with open licences, for training language models from scratch.
+^fineweb => Web pages chosen for their value for learning, for training language models.
+^openthoughts => Questions with step-by-step solutions, for teaching a language model to reason.
+^openr1|^openmath|^metamath => Maths problems with worked solutions, for teaching a language model.
+^codesearchnet => Functions with their comments in six programming languages, for code search and training.
+^code contests => Problems and solutions from programming contests.
+^mmlu-pro => A harder exam for language models, with ten choices for each question.
+^mmlu => An exam for language models with questions from 57 school and college subjects.
+^gsm8k => Maths word problems at school level, used to test language models.
+^humaneval => 164 programming tasks that show how well a model writes code.
+^swe-bench => 500 real errors from open projects that a coding agent has to repair.
+^coco => Photos of everyday scenes in which the objects are marked, for training object detection.
+^food-101 => 101,000 photos of 101 dishes, for training picture recognition.
+^cifar-10 => 60,000 tiny photos in ten classes. The classic first exercise in picture recognition.
+^librispeech => About 1,000 hours of English audiobooks with their text, for speech recognition.
+^solar panels => Infrared photos of solar panels taken by a drone, for finding faults.
+^ships in => Satellite pictures of ships and open water, for training detection.
+^federal regulations => The complete text of this title of the US Code of Federal Regulations, as a file for programs.
+^navigation rules => The rules of the road at sea: COLREGS and the US Inland Rules, as the Coast Guard publishes them.
+^recreational boating => The yearly Coast Guard report on boating accidents: causes, injuries, deaths and kinds of boats.
+^caselaw => Millions of US court decisions, collected by the Harvard law library.
+^pile of law => A very large collection of laws, court decisions and contracts, for research and training.
+'@
+}
+$script:Families = $null; $script:FamilyOf = @{}
+function Get-FamilyText($m) {
+    if ($null -eq $script:Families) {
+        $script:Families = @{}
+        foreach ($k in $FamilyText.Keys) {
+            $script:Families[$k] = @(foreach ($line in $FamilyText[$k] -split "`r?`n") {
+                    if (-not $line -or $line[0] -eq '#') { continue }
+                    $at = $line.IndexOf(' => '); [pscustomobject]@{ Find = [regex]::new($line.Substring(0, $at), 'IgnoreCase, CultureInvariant'); Text = $line.Substring($at + 4) }
+                })
+        }
+    }
+    $isModel = $m.Kind -notin 'software', 'knowledge'; $key = "$($m.Kind)|$($m.Name)|$($m.Source)"
+    if ($script:FamilyOf.ContainsKey($key)) { return $script:FamilyOf[$key] }
+    $look = if ($isModel) { "$($m.Name) | $($m.Source)" } else { "$($m.Name)" }; $text = ''
+    foreach ($f in $script:Families[$(if ($isModel) { 'model' } else { 'other' })]) { if ($f.Find.IsMatch($look)) { $text = $f.Text; break } }
+    $script:FamilyOf[$key] = $text
+    $text
+}
+# New finds and links that belong to no known family still say what kind of thing they are.
+function Get-WhatText($m) {
+    $t = Get-FamilyText $m; if ($t) { return $t }
+    $owner = if ($m.Source -match '^(gh:|data:)?([\w.-]+)/[\w.-]+$') { $Matches[2] } else { '' }
+    $what = switch -Regex ("$($m.Source)") { '^gh:' { 'A project on GitHub'; break } '^data:' { 'A collection of data'; break } '^(web|file|dir|zim|osx):' { 'A download'; break } default { 'A model' } }
+    $use = "$($m.Use)".Trim()
+    "$what$(if ($owner) { " by $owner" })$(if ($use -and $use -notin 'Model', 'Chat', '-') { ", for: $($use.Substring(0, 1).ToLowerInvariant() + $use.Substring(1))" } elseif ($use -eq 'Chat') { ' for chat' })."
+}
+
+# ---- what the words in the name mean
+function Test-Shrunk($m) { "$($m.Name) $($m.Source) $($m.Files)" -match '(?i)gguf' }
+# Makes or changes pictures and video, so it belongs into a paint program and not into a chat app
+function Test-Picture($m) {
+    $n = "$($m.Name)"
+    ("$($m.Use) $($m.Category)" -match '(?i)\b(images?|video|picture|controlnets)\b' -and "$($m.Use)" -notmatch '(?i)vision|chat|3D|search|caption|ocr|upscal|classif|cut-outs|background|detect|depth|segment') -or $n -match '(?i)^(flux|wan ?2|ltx|z-image|qwen-image|minimax-h3|stable.diffusion|sdxl)|\blora\b'
+}
+function Get-VersionLines($m) {
+    if ($m.Kind -in 'software', 'knowledge') { return }
+    $all = "$($m.Name) $($m.Source) $($m.Files)"; $name = "$($m.Name)"
+    if ($all -match '(?i)abliterat|uncensor|heretic|unbound|obliterat|\bcrack\b|decensor') {
+        $by = ("$($m.Source)" -split '/')[0]
+        "Uncensored or abliterated: somebody$(if ($by -and $by -notin $QuantMakers) { " ($by)" }), not the original maker, removed its habit of refusing. It answers more openly, and is also more often wrong or harmful."
+    }
+    if ($name -match '(?i)\blora\b') { 'LoRA: a small add-on, not a complete model.' }
+    if ((Test-Shrunk $m) -and (Test-Picture $m)) { 'GGUF: packed so that it needs less video memory. ComfyUI opens it with an add-on.' }
+    elseif (Test-Shrunk $m) { 'GGUF: packed for programs such as LM Studio and Ollama, and able to use graphics card and normal memory together.' }
+    elseif ($name -match '(?i)comfyui' -or $m.Source -match '^(?i)Comfy-Org/') { 'ComfyUI: the files are ready for the model folders of ComfyUI.' }
+    elseif ($name -match '(?i)\boriginal\b' -and $m.Unc) { 'Original: the full weights of this version, not shrunk. Best quality and largest size.' }
+    elseif ($name -match '(?i)\boriginal\b') { 'Original: the full weights as the maker published them. Best quality, largest size, and the starting point for every other version.' }
+    $q = if ("$name $($m.Files)" -match '(?i)(?<![a-z0-9])(?:UD-)?I?Q(\d)(?:_|\b)') { [int]$Matches[1] } else { 0 }
+    if ($q -ge 8) { 'Q8: shrunk to about half, with almost no loss.' }
+    elseif ($q -in 5, 6) { "Q$($q): shrunk to about a third, with very little loss." }
+    elseif ($q -eq 4) { 'Q4: shrunk to about a quarter, with a small loss. The usual choice.' }
+    elseif ($q -eq 3) { 'Q3: strongly shrunk so that it fits. You can notice the loss.' }
+    elseif ($q -in 1, 2) { "Q$($q): shrunk as far as it goes. Clearly weaker than the original." }
+    elseif ($name -match '(?i)nvfp4') { 'NVFP4: shrunk to about a quarter in a format that the newest NVIDIA cards calculate directly.' }
+    elseif ($name -match '(?i)\b(fp8|int8|mxfp8|w4a8)\b') { 'fp8: about half the size of the original, with nearly the same quality.' }
+    if ($all -match '(?i)\bqat\b') { 'QAT: trained by its maker for this small size, so little quality is lost.' }
+    if ($name -match '(?i)\b(\d+(?:\.\d+)?)B-A(\d+(?:\.\d+)?)B\b') { "$($Matches[1])B-A$($Matches[2])B: it has $($Matches[1]) billion parameters, but only $($Matches[2]) billion work at a time. That makes it quick for its size." }
+    elseif ($name -match '(?i)(?<![\w.])(\d+(?:\.\d+)?)B\b') { "$($Matches[1])B: $($Matches[1]) billion parameters. More usually means better results, but also slower and larger." }
+    if ($name -match '(?i)\b(distilled|turbo|lightning|schnell)\b' -and $m.Category -match '(?i)image|video|control|official|popular') { 'Distilled or Turbo: needs far fewer steps, so it is many times faster.' }
+    elseif ($name -match '(?i)[- ]base\b' -and "$($m.Use)" -match 'Chat|Model|tuning') { 'Base: not taught to chat. It is meant for further training.' }
+}
+
+# ---- what it needs to run
+# Names of the list, so they can be found, downloaded and marked. What is not in the list has a link instead.
+$NeedLinks = @{ 'VS Code' = 'https://code.visualstudio.com/'; 'Krita' = 'https://krita.org/'; 'IDA Pro' = 'https://hex-rays.com/ida-pro'; 'Java 21' = 'https://adoptium.net/'; 'Node.js' = 'https://nodejs.org/' }
+$NeedRules = @(    # for software: name in the list => sets; inside a set one is enough
+    @('^ComfyUI-GGUF|^ComfyUI-Manager$|^ComfyUI Manager$|^ComfyUI MCP$', 'ComfyUI'), @('^Krita AI Diffusion$', 'Krita'), @('^Ghidra$', 'Java 21'), @('^GhidraMCP$', 'Ghidra', 'Python 3 for Windows'), @('^IDA Pro MCP$', 'IDA Pro', 'Python 3 for Windows'), @('^Godot MCP$', 'Godot', 'Node.js'), @('^(Playwright MCP|Qwen Code)$', 'Node.js'), @('^MCP for Blender$', 'Blender'), @('^LMCache$', 'vLLM'),
+    @('^MCP client for Ollama$', 'Ollama', 'Python 3 for Windows'), @('^(Cline|Kilo Code)$', 'VS Code'), @('^llama\.vscode$', 'VS Code', 'llama.cpp'), @('^Page Assist$', 'Ollama|LM Studio'),
+    @('^SillyTavern$', 'KoboldCpp|LM Studio|Ollama|llama.cpp|text-generation-webui', 'Node.js', 'Git for Windows'), @('^Open WebUI$', 'Docker Desktop|Python 3 for Windows', 'Ollama|LM Studio|llama.cpp'), @('^llama-swap$', 'llama.cpp'),
+    @('^(vLLM|SGLang|LMDeploy|Text Embeddings Inference)$', 'Windows Subsystem for Linux|Docker Desktop'),
+    @('^(Dify|RAGFlow|Onyx|LibreChat|Paperless-ngx|SearXNG|OpenHands|n8n|Project NOMAD|Zimit)$', 'Docker Desktop'),
+    @('^(Aider|InvokeAI|faster-whisper|sentence-transformers|WhisperX|Docling|MinerU|MarkItDown|OCRmyPDF|mergekit|LLM Compressor|LM Evaluation Harness|Chroma|FastMCP|huggingface_hub|ModelScan|Langflow|ArchiveBox|Khoj|PrivateGPT|OpenLLM|ExLlamaV3)$', 'Python 3 for Windows'),
+    @('^(ai-toolkit|OneTrainer|LlamaFactory|Axolotl|sd-scripts|TabbyAPI|KTransformers|SD\.Next|TTS WebUI|Fooocus|BitNet)$', 'Python 3 for Windows', 'Git for Windows'),
+    @('^PyTorch wheel', 'Python 3 for Windows'), @('^PyTorch wheel, CUDA', 'NVIDIA graphics driver')
+)
+$NeedModels = @(    # add-ons and models that do not work alone: pattern => other items of the list
+    @('^Pixel art LoRA|^Z-Image Turbo Fun', 'Z-Image-Turbo ComfyUI|Z-Image-Turbo original'), @('^ControlNet (Union|Tile|Canny|Depth|OpenPose) SDXL|^Control-LoRA SDXL|^IP-Adapter$|^LCM-LoRA SDXL|^SDXL VAE|^sdxl-vae$|^SDXL-Lightning$|^stable-diffusion-xl-refiner', 'Stable Diffusion XL base 1.0'),
+    @('^FLUX\.1 ControlNet|^FLUX IP-Adapter', 'FLUX.1-dev original|FLUX.1-dev GGUF Q8|Flux-1-Dev'), @('^Qwen-Image ControlNet|^Qwen-Image 2512 Fun|^Qwen-Image Lightning', 'Qwen-Image 2512 ComfyUI|Qwen-Image 2512 original'), @('^Qwen-Image-Edit 2511 angles|^Comfy-Tatami', 'Qwen-Image-Edit 2511 ComfyUI|Qwen-Image-Edit 2511 original'),
+    @('^LTX-Video detailer', 'LTX-Video'), @('^Wan 2\.2 (14B|5B) video ComfyUI|^Wan 2\.2 TI2V 5B \(', 'Wan text encoder ComfyUI'), @('^TRELLIS\.2', 'DINOv3 ViT-L (TRELLIS.2 add-on)', 'RMBG-2.0 (TRELLIS.2 add-on)'), @('^pyannote speaker-diarization 3\.1', 'pyannote segmentation 3.0', 'WeSpeaker ResNet34')
+)
+$ChatApps = 'LM Studio|Ollama|KoboldCpp|llama.cpp|Jan|GPT4All'
+$PaintApps = 'ComfyUI|Stable Diffusion WebUI Forge|SwarmUI|InvokeAI|Fooocus|SD.Next'
+function Get-NeedSets($m) {
+    $name = "$($m.Name)"; $source = "$($m.Source)"
+    if ($m.Kind -eq 'software') { foreach ($r in $NeedRules) { if ($name -match $r[0]) { $r[1..9] | Where-Object { $_ } } }; return }
+    if ($m.Kind -eq 'knowledge') {
+        switch -Regex ($source) {
+            '^zim:' { return 'Kiwix reader' }
+            '^file:.*ENCs' { return 'OpenCPN|QGIS' }
+            '\.osm\.pbf|geofabrik|openstreetmap' { return 'QGIS' }
+            '^data:' { return 'Python 3 for Windows' }
+        }
+        return
+    }
+    foreach ($r in $NeedModels) { if ($name -match $r[0]) { $r[1..9] | Where-Object { $_ } } }
+    $picture = Test-Picture $m
+    if ($m.Source -match '(?i)^Comfy-Org/' -or $name -match '(?i)comfyui') { return 'ComfyUI' }
+    if (Test-Shrunk $m) { if ($picture) { return 'ComfyUI', 'ComfyUI-GGUF add-on' }; return $ChatApps }
+    if ($name -match '(?i)^faster-whisper') { return 'faster-whisper|Subtitle Edit|WhisperX' }
+    if ($name -match '(?i)^sdxl-turbo|^sd-turbo|^stable.diffusion.xl base|^juggernaut') { return $PaintApps }
+    if ($picture) { return 'ComfyUI|SD.Next' }
+    if ("$($m.Use) $($m.Category)" -match '(?i)embed|rerank|document search') { return 'sentence-transformers|Text Embeddings Inference' }
+    if ("$($m.Use)" -match '(?i)chat|code|coding|reason|roleplay|stories|agent|abliterated|uncensored|translation') { return 'text-generation-webui|vLLM|SGLang' }
+    'Python 3 for Windows'
+}
+
+# What is installed on this PC, from Windows' own list of programs and the usual commands. Looked up in the background, at most once in ten minutes.
+$InstalledAs = [ordered]@{    # name in the list = @(name in Windows' list of programs, command)
+    'Python 3 for Windows' = @('^Python 3\.\d+.*(Core|Executables|Standard|\(64-bit\))', 'python'); 'Git for Windows' = @('^Git(\s|$)', 'git'); 'LM Studio' = @('^LM Studio', 'lms'); 'Ollama' = @('^Ollama', 'ollama'); 'Jan' = @('^Jan(\s|$)', ''); 'GPT4All' = @('^GPT4All', '')
+    'AnythingLLM Desktop' = @('^AnythingLLM', ''); 'Docker Desktop' = @('^Docker Desktop', 'docker'); 'Blender' = @('^Blender', 'blender'); 'Krita' = @('^Krita', ''); 'VS Code' = @('^Microsoft Visual Studio Code', 'code'); 'Kiwix reader' = @('^Kiwix', ''); 'OpenCPN' = @('^OpenCPN', '')
+    'QGIS' = @('^QGIS', ''); 'calibre' = @('^calibre', ''); '7-Zip' = @('^7-Zip', '7z'); 'FFmpeg builds' = @('^FFmpeg', 'ffmpeg'); 'Subtitle Edit' = @('^Subtitle Edit', ''); 'ComfyUI' = @('^ComfyUI', ''); 'InvokeAI' = @('^Invoke', ''); 'IDA Pro' = @('^IDA (Pro|Professional)', ''); 'uv' = @('', 'uv'); 'Java 21' = @('(Temurin|OpenJDK|Java\(TM\)).*(JDK|Development Kit).*\b(2[1-9])\b', ''); 'Node.js' = @('^Node\.js', 'node')
+    'llama.cpp' = @('^llama\.cpp', 'llama-server'); 'huggingface_hub' = @('', 'hf'); 'NVIDIA graphics driver' = @('^NVIDIA Graphics Driver', 'nvidia-smi'); 'CUDA Toolkit' = @('^NVIDIA CUDA', 'nvcc'); 'whisper.cpp' = @('', 'whisper-cli')
+}
+$script:Installed = @{}; $script:InstalledAt = [DateTime]::MinValue; $script:InstalledAsked = $false
+function Get-ProgramNames {
+    if (-not $IsWindows) { return }
+    foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall') {
+        $hive = if ($k -like 'HKLM*') { [Microsoft.Win32.Registry]::LocalMachine } else { [Microsoft.Win32.Registry]::CurrentUser }
+        $key = $hive.OpenSubKey($k.Substring(6)); if (-not $key) { continue }
+        try { foreach ($n in $key.GetSubKeyNames()) { $s = $key.OpenSubKey($n); if ($s) { try { "$($s.GetValue('DisplayName'))" } finally { $s.Dispose() } } } } finally { $key.Dispose() }
+    }
+}
+function Test-Command([string]$Name) {
+    foreach ($d in "$env:PATH" -split [IO.Path]::PathSeparator) {
+        if (-not $d -or $d -match '\\WindowsApps\\?$' -and $Name -eq 'python') { continue }    # there Windows only keeps a link to its shop
+        try { if ([IO.File]::Exists([IO.Path]::Combine($d, $(if ($IsWindows) { "$Name.exe" } else { $Name }))) -or ($IsWindows -and [IO.File]::Exists([IO.Path]::Combine($d, "$Name.cmd")))) { return $true } } catch { Write-Verbose "Odd entry in PATH: $d" }
+    }
+    $false
+}
+function Update-Installed {
+    $script:InstalledAt = [DateTime]::UtcNow; $found = @{}
+    $names = try { @(Get-ProgramNames | Where-Object { $_ }) } catch { Write-Verbose 'List of programs not readable.'; @() }
+    foreach ($n in $InstalledAs.Keys) {
+        $find, $command = $InstalledAs[$n]
+        if (($find -and @($names -match $find).Count) -or ($command -and (Test-Command $command))) { $found[$n] = $true }
+    }
+    if ($IsWindows) {    # Linux in Windows only counts when a system is set up in it
+        try { $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Lxss'); if ($k) { if ($k.SubKeyCount) { $found['Windows Subsystem for Linux'] = $true }; $k.Dispose() } } catch { Write-Verbose 'WSL not looked up.' }
+        try { if (@([IO.Directory]::GetDirectories((Join-Path $env:LOCALAPPDATA 'Packages'), '*Kiwix*')).Count) { $found['Kiwix reader'] = $true } } catch { Write-Verbose 'Shop apps not looked up.' }
+    }
+    $script:Installed = $found
+}
+# '' = not here, installed, or downloaded
+function Get-HereState([string]$Name) {
+    if ($Name -eq 'llama.cpp' -and $script:LlamaExe) { return 'installed' }
+    if ($script:Installed[$Name]) { return 'installed' }
+    $h = $script:HaveInfo[$Name]
+    if ($h -and $h.Status -eq 'complete') { return 'downloaded' }
+    if ($script:Away[$Name]) { return 'on a drive that is not connected' }
+    ''
+}
+# One line per thing it needs: mark is yes, no or none (another one of the same line is here already).
+function Get-NeedLines($m) {
+    $all = @()    # what is needed in any case comes together, choices stay on their own
+    foreach ($set in @(Get-NeedSets $m | Select-Object -Unique)) {
+        $rows = @(foreach ($n in $set -split '\|') { $here = Get-HereState $n; [pscustomobject]@{ name = $n; here = $here; mark = $(if ($here) { 'yes' } else { 'no' }); link = "$($NeedLinks[$n])"; queued = [bool](Get-QueueItem $n) } })
+        $got = @($rows | Where-Object { $_.here })
+        if ($rows.Count -gt 1 -and $got.Count) { foreach ($r in $rows) { if (-not $r.here) { $r.mark = 'none' } } }
+        if ($rows.Count -eq 1) { $all += $rows } else { [ordered]@{ one = $true; ok = [bool]$got.Count; items = @($got) + @($rows | Where-Object { -not $_.here }) } }
+    }
+    if ($all.Count) { [ordered]@{ one = $false; ok = -not @($all | Where-Object { -not $_.here }).Count; items = $all } }
+}
+
+# ---- the maker's own words
+$script:MakerText = $null; $script:MakerStamp = ''; $script:MakerAsked = [System.Collections.Generic.HashSet[string]]::new(); $script:Maker = $null
+$script:MakerTodo = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+function Import-Maker {
+    $i = [IO.FileInfo]::new($AboutPath); $stamp = if ($i.Exists) { "$($i.LastWriteTimeUtc.Ticks)" } else { '' }
+    if ($null -ne $script:MakerText -and $stamp -eq $script:MakerStamp) { return }
+    $script:MakerStamp = $stamp; if ($null -eq $script:MakerText) { $script:MakerText = @{} }
+    if (-not $stamp) { return }
+    try { $d = [IO.File]::ReadAllText($AboutPath) | ConvertFrom-Json -AsHashtable; foreach ($k in @($d.Keys)) { $script:MakerText[$k] = "$($d[$k])" } } catch { Write-Verbose 'Descriptions not readable.' }
+}
+function Save-Maker { Import-Maker; try { Write-Safely $AboutPath ($script:MakerText | ConvertTo-Json -Compress); $script:MakerStamp = "$([IO.FileInfo]::new($AboutPath).LastWriteTimeUtc.Ticks)" } catch { Write-Verbose "Descriptions not saved: $($_.Exception.Message)" } }
+function Test-HasPage($m) { "$($m.Source)" -match '^(gh:|data:)?[\w.-]+/[\w.-]+$' -or "$($m.Source)" -match '^web:https://github\.com/[\w.-]+/[\w.-]+' }
+
+# The first real sentences of a project page: without tables, pictures, badges, code and lists of links
+function Get-PageLead([string]$Text, [int]$Most = 320) {
+    $t = $Text.Replace("`r", '')
+    $t = [regex]::Replace($t, '\A\s*---\n.*?\n---[ \t]*\n', '', 'Singleline'); $t = [regex]::Replace($t, '<!--.*?-->|```.*?```|<(style|script|table)\b.*?</\1>', ' ', 'Singleline, IgnoreCase')
+    $out = ''
+    foreach ($p in [regex]::Split($t, '\n\s*\n')) {
+        $p = @($p -split '\n' | Where-Object { $_ -notmatch '^\s*(#|\||!\[|\[!|>\s*\[!|[-*]\s*\[|[-*_=]{3,}\s*$)' }) -join ' '
+        $p = [regex]::Replace($p, '!\[[^\]]*\]\([^)]*\)', ' '); $p = [regex]::Replace($p, '\[([^\]]*)\]\([^)]*\)', '$1'); $p = [regex]::Replace($p, '<[^>]+>', ' '); $p = [regex]::Replace($p, 'https?://\S+', ' ')
+        $p = [System.Net.WebUtility]::HtmlDecode($p); $p = [regex]::Replace($p, '[*`#>|~]+|(?<!\w)_+|_+(?!\w)|\\(?=\W)|\p{So}|\p{Cs}|\uFE0F', ''); $p = [regex]::Replace($p, '\s+', ' ').Trim(' ', '-')
+        if ($p.Length -lt 60 -or $p -notmatch '[a-z]{3,} [a-z]{2,} ' -or [regex]::Matches($p, "[$([char]0x2022)$([char]0x00B7)]").Count -gt 3 -or $p -match '^\s*[-*] ' -or $p -match '[{}]' -or [regex]::Matches($p, '\[?20\d\d[-/.]\d').Count -gt 1) { continue }
+        if ($p -match '(?i)^(\W*)(note|warning|important|news|update|this (repo|repository)( contains)?|quantized (by|using)|see (our|unsloth)|unsloth dynamic|for (users|more|further|full)|join (our|us|the)|read our|check out|visit|click|if you|please|license|for details|get started|temporary|all variants|to run|you can|run |use |available )\b') { continue }
+        $out = if ($out) { "$out $p" } else { $p }
+        if ($out.Length -gt 110) { break }
+    }
+    if ($out.Length -le $Most) { return $out }
+    $cut = $out.Substring(0, $Most); $end = [regex]::Matches($cut, '[.!?](?=\s)')
+    if ($end.Count -and $end[-1].Index -gt 90) { $cut.Substring(0, $end[-1].Index + 1) } else { $cut.Substring(0, [math]::Max(1, $cut.LastIndexOf(' '))) + '...' }
+}
+function Get-MakerPage($m) {
+    $s = "$($m.Source)"
+    if ($s -match '^web:https://github\.com/([\w.-]+/[\w.-]+)' -or $s -match '^gh:([\w.-]+/[\w.-]+)') {
+        foreach ($f in 'README.md', 'readme.md', 'Readme.md', 'README.rst') { $t = Get-PageText "https://raw.githubusercontent.com/$($Matches[1])/HEAD/$f"; if ($t) { return $t } }
+        return ''
+    }
+    if ($s -match '^data:(.+)$') { return (Get-PageText "$HF/datasets/$($Matches[1])/resolve/main/README.md") }
+    # A shrunk or changed copy usually only tells how it was shrunk. The page of the model it was made from says more.
+    $t = Get-PageText "$HF/$s/resolve/main/README.md"
+    for ($hop = 0; $hop -lt 2 -and $m.Unc -ne $true -and (Test-Shrunk $m) -and $t -match '(?m)^base_model:\s*(?:\n\s*-\s*)?["'']?([\w.-]+/[\w.-]+)'; $hop++) {
+        $up = Get-PageText "$HF/$($Matches[1])/resolve/main/README.md"; if (-not $up) { break }; $t = $up
+    }
+    $t
+}
+# In the background. Waits a while for more, because loading the program again takes longer than the page.
+function Invoke-Maker($Shared) {
+    $last = [DateTime]::UtcNow; $m = $null
+    while (-not $Shared.Closing -and -not $Shared.Pause -and ([DateTime]::UtcNow - $last).TotalSeconds -lt 120) {
+        if (-not $Shared.Extra.Todo.TryDequeue([ref]$m)) { Start-Sleep -Milliseconds 120; continue }
+        $last = [DateTime]::UtcNow; $text = ''; $ok = $true
+        if ($m -is [string]) { Update-Installed; $Shared.Extra.Out.Enqueue(@{ Installed = $script:Installed }); continue }    # which programs are on this PC
+        try { $text = Get-PageLead (Get-MakerPage $m) } catch { $ok = $false; Write-Verbose $_.Exception.Message }
+        $Shared.Extra.Out.Enqueue(@{ Source = "$($m.Source)"; Text = $text; Ok = $ok })
+    }
+}
+function Update-Maker {
+    if (-not $script:Maker) {
+        if ($script:Leaving -or $script:MakerTodo.IsEmpty) { return }
+        $shared = New-Shared; $shared.Log = $script:Shared.Log; $shared.Token = $script:Shared.Token; $shared.NoAsk = $true
+        $shared.Extra = @{ Todo = $script:MakerTodo; Out = [System.Collections.Concurrent.ConcurrentQueue[object]]::new() }
+        $script:Maker = New-Worker $shared 'maker' @()
+        return
+    }
+    $r = $null; $new = $false
+    while ($script:Maker.Shared.Extra.Out.TryDequeue([ref]$r)) {
+        if ($r.Installed) { $script:Installed = $r.Installed; $script:InstalledAt = [DateTime]::UtcNow; $script:InstalledAsked = $false; continue }
+        $null = $script:MakerAsked.Remove($r.Source); if ($r.Ok) { $script:MakerText[$r.Source] = $r.Text; $new = $true }
+    }
+    if ($new) { Save-Maker }
+    if ($script:Maker.Handle.IsCompleted) { Close-Worker $script:Maker; $script:Maker = $null }
+}
+# During the refresh of the list: the pages of what was found new, so their boxes work offline as well
+function Update-FoundAbout {
+    Import-Trending; Import-Maker; $n = 0
+    foreach ($m in @($Models | Where-Object { $_.No -ge 5000 -and (Test-HasPage $_) -and -not $script:MakerText.ContainsKey("$($_.Source)") } | Select-Object -First 400)) {
+        if (Test-Pause) { break }
+        $script:MakerText["$($m.Source)"] = Get-PageLead (Get-MakerPage $m); $n++
+        if ($n % 25 -eq 0) { Save-Maker }
+    }
+    if ($n) { Save-Maker; Write-Host "Descriptions for $n new entries." }
+}
+
+# Everything the box shows. busy = the maker's text is on its way, ask again.
+function Get-AboutView($m) {
+    Import-Maker
+    $source = "$($m.Source)"; $page = Test-HasPage $m; $known = $script:MakerText.ContainsKey($source)
+    if ($page -and -not $known -and (Test-ProxyReady) -and -not $script:Leaving -and $script:MakerAsked.Add($source)) { $script:MakerTodo.Enqueue($m); Update-Maker }
+    if (-not $script:Leaving -and -not $script:InstalledAsked -and ([DateTime]::UtcNow - $script:InstalledAt).TotalMinutes -gt 10) { $script:InstalledAsked = $true; $script:MakerTodo.Enqueue('installed'); Update-Maker }
+    [ordered]@{ no = $m.No; name = $m.Name; what = (Get-WhatText $m); version = @(Get-VersionLines $m); needs = @(Get-NeedLines $m); maker = "$($script:MakerText[$source])"; busy = ($page -and -not $known -and $script:MakerAsked.Contains($source)) -or ($script:InstalledAsked -and $script:InstalledAt -eq [DateTime]::MinValue) }
+}
+function Get-NeedHead($Set) { if ($Set.one) { if ($Set.ok) { 'Runs in' } else { 'Needs one of these' } } else { 'Needs' } }
+function Get-NeedWord($Item) { if ($Item.here) { $Item.here } elseif ($Item.queued) { 'in your queue' } elseif ($Item.link) { 'get it from its own site' } else { 'not here yet' } }
+# The same as plain text, for "Show its details"
+function Get-AboutText($View) {
+    $out = @($View.what); if ($View.maker) { $out += '', "In the maker's words: $($View.maker)" }
+    if ($View.version.Count) { $out += ''; $out += $View.version }
+    foreach ($s in $View.needs) { $out += '', "$(Get-NeedHead $s):"; foreach ($i in $s.items) { if ($i.here -or -not ($s.one -and $s.ok)) { $out += "$(if ($i.here) { [char]0x2713 } else { '!' }) $($i.name), $(Get-NeedWord $i)" } } }
+    $out -join "`n"
+}
+# ------------------------------------------------------------ llama.cpp: one list with every model it can open ------------------------------------------------------------
+# llama.cpp only looks in one folder and one level below it. The downloads lie deeper (type, section, model), so it finds none of them.
+# This writes a list with the place of every model (llama.cpp calls it a preset file) and starts llama.cpp with it. Nothing is moved or copied.
+
+$LlamaIni = Join-Path $HOME '.ai-model-downloader-llama.ini'       # the list that llama.cpp reads
+$LlamaPath = Join-Path $HOME '.ai-model-downloader-llama.json'     # what is in it, for the screen, and which llama.cpp was started
+$LlamaKeys = 'model', 'mmproj', 'shard', 'embeddings', 'reranking' # written by this app. Every other line in the list is your own and stays.
+$LlamaPort = 9931
+# GGUF files of picture, video and sound models. They have the same ending, but llama.cpp cannot use them.
+$PictureArch = '^(flux\d*|sd\d.*|sdxl|stable.?diffusion|aura.*|hidream.*|cosmos.*|ltx.*|hyvid|hunyuan.?(video|image).*|wan.*|lumina.*|z.?image.*|qwen.?image.*|chroma.*|krea.*|mochi.*|minimax.?h3.*|omnigen.*|pig|ace.?step.*)$'
+
+# The start of a GGUF file says what is in it. Only that part is read, never the model itself.
+function Read-GgufInfo([string]$Path) {
+    $info = @{ ok = $false; arch = ''; type = ''; pooling = -1 }
+    try {
+        $fs = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete', 65536)
+        try {
+            $r = [IO.BinaryReader]::new($fs)
+            if ($r.ReadUInt32() -ne 0x46554747 -or $r.ReadUInt32() -lt 2) { return $info }
+            $null = $r.ReadUInt64(); $count = $r.ReadUInt64()
+            $size = @{ 0 = 1; 1 = 1; 2 = 2; 3 = 2; 4 = 4; 5 = 4; 6 = 4; 7 = 1; 10 = 8; 11 = 8; 12 = 8 }
+            $text = { $n = $r.ReadUInt64(); if ($n -gt 16MB) { throw 'Not a GGUF file.' }; [Text.Encoding]::UTF8.GetString($r.ReadBytes([int]$n)) }
+            for ($i = 0; $i -lt $count -and $i -lt 2000; $i++) {
+                $key = & $text; $kind = [int]$r.ReadUInt32()
+                if ($key -like 'tokenizer.*' -and $info.arch) { break }    # word lists: long, and nothing in them is needed
+                $value = $null
+                if ($kind -eq 8) { $value = & $text }
+                elseif ($kind -eq 9) {
+                    $of = [int]$r.ReadUInt32(); $n = $r.ReadUInt64()
+                    if ($of -eq 8) { for ($j = 0; $j -lt $n; $j++) { $null = & $text } } elseif ($size[$of]) { $null = $fs.Seek([long]$n * $size[$of], [IO.SeekOrigin]::Current) } else { break }
+                }
+                elseif ($kind -in 4, 5) { $value = $r.ReadUInt32() }
+                elseif ($size[$kind]) { $null = $fs.Seek($size[$kind], [IO.SeekOrigin]::Current) } else { break }
+                if ($key -eq 'general.architecture') { $info.arch = "$value" } elseif ($key -eq 'general.type') { $info.type = "$value" } elseif ($key -like '*.pooling_type') { $info.pooling = [int]$value }
+            }
+            $info.ok = [bool]$info.arch
+        }
+        finally { $fs.Dispose() }
+    }
+    catch { Write-Verbose "$Path : $($_.Exception.Message)" }
+    $info
+}
+
+# Everything one download adds to the list: @{ Rows; Why }. Why says in a few words what llama.cpp cannot do with it.
+function Get-LlamaRows($Item, $Model) {
+    $no = { param($why) @{ Rows = @(); Why = $why } }
+    $gb = "$($Model.Name) $($Model.Source) $($Model.Files)" -match '(?i)gguf'
+    if ($Item.Packed) { return (& $no 'Packed to save space. Unpack it first.') }
+    $files = @(try { [IO.Directory]::EnumerateFiles($Item.Folder, '*.gguf', [IO.EnumerationOptions]@{ RecurseSubdirectories = $true; IgnoreInaccessible = $true; MatchCasing = 'CaseInsensitive' }) } catch { return (& $no 'Its folder cannot be read right now.') }) | Sort-Object
+    if (-not $files.Count) { return (& $no $(if ($gb) { 'Its GGUF file is missing.' } else { 'Not a GGUF model. llama.cpp opens GGUF files only.' })) }
+    $eyes = @(); $tables = @(); $main = [ordered]@{}
+    foreach ($f in $files) {
+        $leaf = [IO.Path]::GetFileName($f); $rel = $f.Substring($Item.Folder.Length).Replace('\', '/')
+        if ($leaf -match '(?i)mmproj') { $eyes += $f; continue }
+        if ($leaf -match '(?i)(^|[-_.])(ngram|ple|engram)[-_.]') { $tables += $f; continue }
+        if ($rel -match $HelperFile) { continue }
+        $key = $f -replace '-\d{5}-of-\d{5}(?=\.gguf$)', ''
+        if (-not $main.Contains($key)) { $main[$key] = @() }; $main[$key] += $f
+    }
+    $rows = @(); $why = ''
+    foreach ($key in $main.Keys) {
+        $parts = @($main[$key]); $first = $parts[0]; $shard = ''
+        if ($first -match '-\d{5}-of-(\d{5})\.gguf$') {
+            $need = [int]$Matches[1]; $first = @($parts | Where-Object { $_ -match '-00001-of-' })[0]
+            if (-not $first -or $parts.Count -lt $need) { if ($first -and $tables.Count) { $shard = $tables[0] } else { $why = "Only $($parts.Count) of its $need parts are here."; continue } }
+        }
+        $info = Read-GgufInfo $first
+        if (-not $info.ok) { $why = 'Its GGUF file is damaged or of a kind that is not known.'; continue }
+        if ($info.type -eq 'mmproj' -or $info.arch -eq 'clip') { $eyes += $first; continue }
+        if ($info.type -eq 'adapter') { $why = 'An add-on for another model. It does not run alone.'; continue }
+        if ($info.arch -match $PictureArch -or ($Model -and $info.arch -notmatch '^(qwen|llama|gemma)' -and (Test-Picture $Model))) { $why = 'Makes pictures or video. Open it in ComfyUI.'; continue }
+        if (@($first, $shard) -match '[;#\r\n]') { $why = 'Its folder or file name has a ; or # in it, which llama.cpp cannot read.'; continue }
+        $use = if ($info.pooling -eq 4 -or "$($Item.Name)" -match '(?i)rerank') { 'rank' } elseif ($info.pooling -ge 1 -or $info.arch -match '(?i)bert|embed') { 'search' } else { 'chat' }
+        $rows += @{ base = [IO.Path]::GetFileNameWithoutExtension($key); model = $first; shard = $shard; use = $use; arch = $info.arch; size = [long](@($parts | ForEach-Object { [IO.FileInfo]::new($_).Length }) | Measure-Object -Sum).Sum; eyes = '' }
+    }
+    if (-not $rows.Count) { return (& $no $(if ($why) { $why } else { 'Only add-on files of a model, not the model itself.' })) }
+    # The file that lets it see pictures: the best one that is there
+    $eye = @($eyes | Where-Object { $_ -notmatch '[;#]' } | Sort-Object { $_ -notmatch '(?i)[-_.]b?f16' }, { $_ })[0]
+    $label = ("$($Item.Name)" -replace '\[', '(' -replace '\]', ')' -replace ':', ' -' -replace '[\r\n]', ' ').Trim()
+    foreach ($r in $rows) { $r.name = if ($rows.Count -gt 1) { "$label, $($r.base -replace '[\[\]:]', ' ')" } else { $label }; if ($eye -and $r.use -eq 'chat') { $r.eyes = $eye } }
+    @{ Rows = $rows; Why = '' }
+}
+
+# The list as it is now: section name => its lines
+function Read-LlamaIni {
+    $all = [ordered]@{}; $at = ''
+    if (-not [IO.File]::Exists($LlamaIni)) { return $all }
+    foreach ($line in [IO.File]::ReadAllLines($LlamaIni)) {
+        if ($line -match '^\s*\[\s*([^\]]+?)\s*\]') { $at = $Matches[1]; $all[$at] = [System.Collections.Generic.List[string]]::new() }
+        elseif ($at -and $line.Trim()) { $all[$at].Add($line.TrimEnd()) }
+    }
+    $all
+}
+function Get-IniValue($Lines, [string]$Key) { foreach ($l in $Lines) { if ($l -match "^\s*$Key\s*=\s*(.*)$") { return $Matches[1].Trim() } }; '' }
+
+# Writes the list new. $Items: the downloads (Name, Status, Folder, Packed). $Roots: the download folders.
+function Update-LlamaList($Items, [string[]]$Roots) {
+    $rows = @(); $left = @(); $by = @{}; foreach ($m in $Models) { $by[$m.Name] = $m }
+    foreach ($i in @($Items | Where-Object { $_.Status -eq 'complete' } | Sort-Object Name)) {
+        $m = $by["$($i.Name)"]
+        if ($m -and $m.Kind -in 'software', 'knowledge') { continue }
+        $r = Get-LlamaRows $i $m
+        $rows += $r.Rows; if ($r.Why) { $left += @{ name = "$($i.Name)"; why = $r.Why } }
+    }
+    $old = Read-LlamaIni; $was = Read-LlamaState; $before = @($was.rows | ForEach-Object { "$($_.name)" }); $seen = @{}
+    $out = [System.Collections.Generic.List[string]]::new()
+    $out.Add('; The models of the AI Model Downloader, for llama.cpp. The app writes this list new when your downloads change.')
+    $out.Add('; Your own lines stay, for example   ctx-size = 32768   below a model, or below [*] for all models.'); $out.Add('version = 1')
+    if ($old.Contains('*')) { $out.Add(''); $out.Add('[*]'); $out.AddRange([string[]]@($old['*'])) }
+    foreach ($r in $rows) {
+        $n = $r.name; for ($k = 2; $seen[$n]; $k++) { $n = "$($r.name) ($k)" }; $r.name = $n; $seen[$n] = $true
+        $out.Add(''); $out.Add("[$n]"); $out.Add("model = $($r.model)")
+        if ($r.eyes) { $out.Add("mmproj = $($r.eyes)") }
+        if ($r.shard) { $out.Add("shard = $($r.shard)") }
+        if ($r.use -eq 'search') { $out.Add('embeddings = true') } elseif ($r.use -eq 'rank') { $out.Add('reranking = true') }
+        if ($old.Contains($n)) { foreach ($l in $old[$n]) { if ($l -notmatch "^\s*($($LlamaKeys -join '|'))\s*=") { $out.Add($l) } } }
+    }
+    # Models that you added to the list yourself, from other folders
+    foreach ($n in $old.Keys) {
+        if ($n -eq '*' -or $seen[$n] -or $before -contains $n) { continue }
+        $path = Get-IniValue $old[$n] 'model'; if ($path -and @($Roots | Where-Object { $_ -and $path.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count) { continue }
+        $out.Add(''); $out.Add("[$n]"); $out.AddRange([string[]]@($old[$n]))
+    }
+    $text = ($out -join "`n") + "`n"
+    $new = -not [IO.File]::Exists($LlamaIni) -or [IO.File]::ReadAllText($LlamaIni) -cne $text
+    if ($new) { Write-Safely $LlamaIni $text }
+    $names = @($rows | ForEach-Object { $_.name })
+    $was.rows = @($rows | ForEach-Object { @{ name = $_.name; use = $_.use; sees = [bool]$_.eyes; size = $_.size } }); $was.left = $left; $was.at = (Get-Date -Format 'yyyy-MM-dd HH:mm')
+    Save-LlamaState $was
+    $told = if ($new) { Send-LlamaReload } else { $true }
+    $plus = @($names | Where-Object { $before -notcontains $_ }).Count; $minus = @($before | Where-Object { $names -notcontains $_ }).Count
+    $text = "$($rows.Count) model$(if ($rows.Count -ne 1) { 's are' } else { ' is' }) in the llama.cpp list$(if ($before.Count -and ($plus -or $minus)) { ' (' + (@($(if ($plus) { "$plus new" }), $(if ($minus) { "$minus gone" })) -ne $null -join ', ') + ')' })."
+    @{ Text = $(if ($told) { $text } else { "$text Stop and start llama.cpp to see the change." }); Changed = [bool]($plus -or $minus) }
+}
+
+# ---- which llama.cpp is here, and is it running
+function Read-LlamaState {
+    $s = @{ rows = @(); left = @(); at = ''; pid = 0; started = ''; port = 0; exe = $null }
+    if ([IO.File]::Exists($LlamaPath)) { try { $d = [IO.File]::ReadAllText($LlamaPath) | ConvertFrom-Json -AsHashtable; foreach ($k in @($s.Keys)) { if ($null -ne $d[$k]) { $s[$k] = $d[$k] } } } catch { Write-Verbose 'llama.cpp record not readable.' } }
+    $s
+}
+function Save-LlamaState($S) { Write-Safely $LlamaPath ($S | ConvertTo-Json -Depth 5 -Compress) }
+# The start time belongs to it, because Windows gives a number to another program later.
+function Get-LlamaProcess($S) {
+    if (-not [int]$S.pid) { return }
+    try { $p = [System.Diagnostics.Process]::GetProcessById([int]$S.pid); if ($p.ProcessName -like 'llama-server*' -and [math]::Abs($p.StartTime.ToUniversalTime().Ticks - [long]$S.started) -lt 100000000) { return $p } } catch { Write-Verbose 'llama.cpp is not running.' }
+}
+function Send-LlamaReload {
+    $s = Read-LlamaState; if (-not (Get-LlamaProcess $s)) { return $true }
+    try { $null = Invoke-RestMethod -Uri "http://127.0.0.1:$($s.port)/models?reload=1" -TimeoutSec 20 -NoProxy; $true } catch { Write-Verbose $_.Exception.Message; $false }
+}
+# Copies of llama.cpp on this PC. One that uses the graphics card comes first, then the newest.
+function Find-Llama {
+    $exe = if ($IsWindows) { 'llama-server.exe' } else { 'llama-server' }; $dirs = @()
+    $mine = Join-Path $ToolDir 'llama'; if ([IO.Directory]::Exists($mine)) { $dirs += $mine; $dirs += [IO.Directory]::GetDirectories($mine) }
+    $tops = @($script:Root, $(if ($script:Root) { Split-Path -Parent $script:Root }), $HOME, (Join-Path $HOME 'Downloads'))
+    if ($IsWindows) {
+        $tops += @([IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.DriveType -eq 'Fixed' } | ForEach-Object { $_.RootDirectory.FullName })
+        $tops += $env:ProgramFiles, (Join-Path $env:LOCALAPPDATA 'Programs'), (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages')
+    }
+    foreach ($t in $tops | Where-Object { $_ } | Select-Object -Unique) { try { $dirs += [IO.Directory]::GetDirectories($t, '*llama*') } catch { Write-Verbose "Not looked through: $t" } }
+    $have = $script:HaveInfo['llama.cpp']; if ($have -and $have.Folder) { $dirs += $have.Folder }
+    $found = @(foreach ($d in $dirs | Select-Object -Unique) {
+            foreach ($sub in '', 'bin', 'build/bin', 'build/bin/Release') { $f = Join-Path $d $sub $exe; if ([IO.File]::Exists($f)) { $f; break } }
+        }) + @(Get-Command -Name $exe -CommandType Application -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+    foreach ($f in $found | Select-Object -Unique) {
+        $dir = Split-Path -Parent $f; $gpu = ''
+        foreach ($g in @('cuda', 'NVIDIA card'), @('vulkan', 'graphics card'), @('hip', 'AMD card'), @('sycl', 'Intel card')) { if (@([IO.Directory]::GetFiles($dir, "*ggml-$($g[0])*")).Count) { $gpu = $g[1]; break } }
+        [pscustomobject]@{ path = $f; gpu = $gpu; build = $(if ($f -match '(?i)[\\/-]b(\d{4,6})(?=[\\/-])') { [int]$Matches[1] } else { 0 }) }
+    }
+}
+function Select-Llama { @(Find-Llama | Sort-Object { -not $_.gpu }, { - $_.build })[0] }
+
+# The Vulkan build works with NVIDIA, AMD and Intel cards. It goes into a folder of its own, other copies stay as they are.
+function Get-LlamaRelease {
+    # The Windows files are in the numbered builds, not in the newest finished release.
+    foreach ($r in Invoke-RestMethod -Uri 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15' -Headers @{ 'User-Agent' = 'ai-model-downloader' } -TimeoutSec 60 | ForEach-Object { $_ }) {
+        $asset = $r.assets | Where-Object { $_.name -match '^llama-.*bin-win-vulkan-x64\.zip$' } | Select-Object -First 1
+        if ($asset -and "$($r.tag_name)" -match '^b\d+$' -and "$($asset.browser_download_url)".StartsWith('https://github.com/ggml-org/llama.cpp/releases/download/')) { return @{ Tag = "$($r.tag_name)"; Asset = $asset } }
+    }
+    throw 'No Windows version of llama.cpp was found. Get it from https://github.com/ggml-org/llama.cpp/releases'
+}
+function Install-Llama($Release) {
+    $dir = Join-Path $ToolDir 'llama' $Release.Tag; $exe = Join-Path $dir 'llama-server.exe'
+    if ([IO.File]::Exists($exe)) { return $exe }
+    $work = "$dir.new"; if ([IO.Directory]::Exists($work)) { [IO.Directory]::Delete($work, $true) }
+    $null = [IO.Directory]::CreateDirectory($work); $zip = "$dir.zip"
+    try {
+        Write-Status "fetching llama.cpp $($Release.Tag)"
+        Invoke-WebRequest -Uri $Release.Asset.browser_download_url -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 3
+        $digest = "$($Release.Asset.digest)" -replace '^sha256:', ''
+        if (-not $digest -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $digest) { throw 'llama.cpp does not match the checksum GitHub lists; not used.' }
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, $work)
+        $got = Get-ChildItem -LiteralPath $work -Recurse -File -Filter 'llama-server.exe' | Select-Object -First 1
+        if (-not $got) { throw 'The download of llama.cpp has no llama-server.exe in it.' }
+        if ([IO.Directory]::Exists($dir)) { [IO.Directory]::Delete($dir, $true) }
+        [IO.Directory]::Move($got.DirectoryName, $dir)
+    }
+    finally { if ([IO.File]::Exists($zip)) { [IO.File]::Delete($zip) }; if ([IO.Directory]::Exists($work)) { [IO.Directory]::Delete($work, $true) } }
+    $exe
+}
+
+# Starts llama.cpp with the list. Only this PC can reach it, and other web sites in your browser cannot talk to it.
+function Get-LlamaArguments([int]$Port) { '--models-preset', $LlamaIni, '--models-max', '1', '--host', '127.0.0.1', '--port', "$Port", '--cors-origins', 'localhost' }
+function Start-Llama {
+    $s = Read-LlamaState
+    if (Get-LlamaProcess $s) { return "http://127.0.0.1:$($s.port)/" }
+    $llama = Select-Llama; if (-not $llama) { throw 'llama.cpp was not found on this PC. Press Get llama.cpp first.' }
+    $port = 0
+    foreach ($p in $LlamaPort..($LlamaPort + 30)) { try { $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $p); $l.Start(); $l.Stop(); $port = $p; break } catch { Write-Verbose "Port $p is taken." } }
+    if (-not $port) { throw 'No free port for llama.cpp.' }
+    $from = [DateTime]::Now.AddSeconds(-2); $words = Get-LlamaArguments $port; $name = [IO.Path]::GetFileNameWithoutExtension($llama.path)
+    if ($IsWindows) {
+        # Through Explorer, so that llama.cpp does not get the administrator rights of this app.
+        $file = Join-Path $HOME '.ai-model-downloader-llama.cmd'
+        $line = (@($llama.path) + $words | ForEach-Object { "`"$($_ -replace '%', '%%')`"" }) -join ' '
+        [IO.File]::WriteAllText($file, "@echo off`r`nchcp 65001 >nul`r`ntitle llama.cpp - closing this window stops it`r`n$line`r`nif errorlevel 1 pause`r`n", [Text.UTF8Encoding]::new($false))
+        if (Test-Admin) { Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe') -ArgumentList "`"$file`"" } else { Start-Process -FilePath $file }
+    }
+    else { $log = Join-Path ([IO.Path]::GetTempPath()) "llama-$PID"; $null = Start-Process -FilePath $llama.path -ArgumentList @($words | ForEach-Object { "`"$_`"" }) -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err" -PassThru }
+    Write-Status 'starting llama.cpp'
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($watch.Elapsed.TotalSeconds -lt 90) {
+        Start-Sleep -Milliseconds 400
+        # The first one that was started is the one that answers. It starts another one for each model.
+        $p = @([System.Diagnostics.Process]::GetProcessesByName($name) | Where-Object { try { $_.StartTime -ge $from -and $_.MainModule.FileName -eq $llama.path } catch { $false } } | Sort-Object StartTime)[0]
+        try { $ok = "$((Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 3 -NoProxy).status)" -eq 'ok' } catch { $ok = $false }
+        if ($ok -and $p) {
+            $s = Read-LlamaState; $s.pid = $p.Id; $s.started = $p.StartTime.ToUniversalTime().Ticks.ToString(); $s.port = $port; $s.exe = $llama; Save-LlamaState $s
+            return "http://127.0.0.1:$port/"
+        }
+        if ($watch.Elapsed.TotalSeconds -gt 20 -and -not $p) { break }
+    }
+    throw 'llama.cpp did not start. Its own black window says why.'
+}
+function Stop-Llama {
+    $s = Read-LlamaState; $p = Get-LlamaProcess $s
+    if (-not $p) { return 'llama.cpp is not running.' }
+    $p.Kill($true); $null = $p.WaitForExit(5000); $s.pid = 0; Save-LlamaState $s
+    'llama.cpp is stopped.'
+}
+
+# ---- in the app: one thing at a time in the background, so nothing waits for a slow drive
+$script:LlamaWork = $null; $script:LlamaTodo = [System.Collections.Generic.List[string]]::new()
+$script:LlamaNo = 0; $script:LlamaNote = ''; $script:LlamaExe = $null; $script:LlamaLooked = $false
+$script:LlamaSeen = $null; $script:LlamaSign = $null; $script:LlamaAt = [DateTime]::MaxValue; $script:LlamaState = $null
+function Invoke-LlamaJob($Shared) {
+    $x = $Shared.Extra; $script:HaveInfo = @{}; foreach ($i in $x.Items) { $script:HaveInfo[$i.Name] = $i }
+    $r = @{ Do = $x.Do; Text = ''; Open = ''; Exe = $null; Quiet = $false }
+    try {
+        if ($x.Do -in 'update', 'auto') { $u = Update-LlamaList $x.Items $x.Roots; $r.Text = $u.Text; $r.Quiet = $x.Do -eq 'auto' -and -not $u.Changed }
+        elseif ($x.Do -eq 'start') { if (-not [IO.File]::Exists($LlamaIni)) { $null = Update-LlamaList $x.Items $x.Roots }; $r.Open = Start-Llama; $r.Text = 'llama.cpp is running. Its chat page opens in your browser. Choose a model next to the message box there.' }
+        elseif ($x.Do -eq 'stop') { $r.Text = Stop-Llama }
+        elseif ($x.Do -eq 'get') { $release = Get-LlamaRelease; $null = Install-Llama $release; $r.Text = "llama.cpp $($release.Tag) for your graphics card is ready.$(if (Get-LlamaProcess (Read-LlamaState)) { ' Stop and start llama.cpp to use it.' })" }
+    }
+    catch { $r.Text = $_.Exception.Message; $r.Bad = $true }
+    try { $r.Exe = Select-Llama } catch { Write-Verbose $_.Exception.Message }
+    $Shared.Result = $r
+}
+function Request-Llama([string]$What) {
+    if ($What -notin 'update', 'auto', 'start', 'stop', 'get') { throw 'That is not possible.' }
+    if (-not $script:LlamaTodo.Contains($What) -and -not ($script:LlamaWork -and $script:LlamaWork.Do -eq $What)) { $script:LlamaTodo.Add($What) }
+    Update-Llama
+}
+# At every tick. True = there is something new to show.
+function Update-Llama {
+    $news = $false
+    if ($script:LlamaWork -and $script:LlamaWork.Handle.IsCompleted) {
+        $r = $script:LlamaWork.Shared.Result; Close-Worker $script:LlamaWork; $script:LlamaWork = $null; $script:LlamaState = $null; $news = $true
+        if ($r) {
+            $script:LlamaExe = $r.Exe; $script:LlamaLooked = $true
+            if (-not $r.Quiet) { $script:LlamaNote = $r.Text; $script:LlamaNo++; $script:Shared.Log.Enqueue($r.Text) }
+            if ($r.Open) { Open-Page $r.Open }
+        }
+    }
+    # Something finished, moved or was deleted: the list follows by itself a few seconds later.
+    if (-not [object]::ReferenceEquals($script:LlamaSeen, $script:HaveInfo) -and $script:HaveInfo.Count) {
+        $script:LlamaSeen = $script:HaveInfo
+        $sign = (@($script:HaveInfo.Values | Where-Object { $_.Status -eq 'complete' } | ForEach-Object { "$($_.Name)|$($_.Folder)|$($_.Packed)|$($_.Have)" }) | Sort-Object) -join "`n"
+        if ($sign -ne $script:LlamaSign) { $script:LlamaSign = $sign; $script:LlamaAt = [DateTime]::UtcNow.AddSeconds(5) }
+    }
+    if ([DateTime]::UtcNow -gt $script:LlamaAt) { $script:LlamaAt = [DateTime]::MaxValue; if (-not $script:LlamaTodo.Contains('auto')) { $script:LlamaTodo.Add('auto') } }
+    if (-not $script:LlamaWork -and $script:LlamaTodo.Count -and -not $script:Leaving) {
+        $what = $script:LlamaTodo[0]; $script:LlamaTodo.RemoveAt(0)
+        $shared = New-Shared; $shared.Log = $script:Shared.Log; $shared.NoAsk = $true
+        $shared.Extra = @{ Do = $what; Items = @($script:HaveInfo.Values | Select-Object Name, Status, Folder, Packed); Roots = @(Get-Roots) }
+        $script:LlamaWork = New-Worker $shared 'llama' @(); $script:LlamaWork.Do = $what; $news = $true
+    }
+    $news
+}
+function Get-LlamaView {
+    $script:LlamaState = Read-LlamaState
+    $s = $script:LlamaState; $exe = $script:LlamaExe; $on = [bool](Get-LlamaProcess $s)
+    [ordered]@{ on = $on; address = $(if ($on) { "http://127.0.0.1:$($s.port)/" } else { '' }); at = "$($s.at)"; rows = @($s.rows); left = @($s.left); list = $LlamaIni; looked = $script:LlamaLooked
+        exe = $(if ($exe) { "$($exe.path)" } else { '' }); gpu = $(if ($exe) { "$($exe.gpu)" } else { '' }); build = $(if ($exe) { [int]$exe.build } else { 0 }); state = (Get-LlamaState) }
+}
+$LlamaBusy = @{ update = 'Updating the list...'; auto = 'Updating the list...'; start = 'Starting llama.cpp...'; stop = 'Stopping llama.cpp...'; get = 'Fetching llama.cpp...' }
+function Get-LlamaState { [ordered]@{ no = $script:LlamaNo; note = $script:LlamaNote; busy = $(if ($script:LlamaWork) { "$($LlamaBusy[$script:LlamaWork.Do])" } else { '' }); at = "$(if ($script:LlamaState) { $script:LlamaState.at })" } }
+# Which llama.cpp this is, in a sentence
+function Get-LlamaText($V) {
+    if (-not $V.looked) { 'Looking for llama.cpp on this PC...' }
+    elseif (-not $V.exe) { 'llama.cpp was not found on this PC. Get it with the button below.' }
+    elseif ($V.gpu) { "It uses your $($V.gpu). $(if ($V.build) { "Build $($V.build), " })$($V.exe)" }
+    else { "This copy uses only the processor, which is slow for larger models. $($V.exe)" }
+}
+
+# From the command line, or by Send Models to llama.cpp.cmd and Start llama.cpp.cmd
+function Invoke-LlamaCommand([string]$What) {
+    Update-HaveInfo
+    if ($What -eq 'get') { $r = Get-LlamaRelease; $null = Install-Llama $r; Write-Host "llama.cpp $($r.Tag) for your graphics card is ready." -ForegroundColor Green; return }
+    if ($What -eq 'stop') { Write-Host (Stop-Llama); return }
+    $u = Update-LlamaList @($script:HaveInfo.Values) @(Get-Roots); $s = Read-LlamaState
+    Write-Host "`n$($u.Text)" -ForegroundColor Green
+    foreach ($r in $s.rows) { Write-Host "  $($r.name)" }
+    if (@($s.left).Count) { Write-Host "`nNot in the list:" -ForegroundColor Yellow; foreach ($g in $s.left | Group-Object { $_.why }) { Write-Host "  $($g.Count): $($g.Name)" } }
+    if ($What -eq 'start') { $a = Start-Llama; Write-Host "`nllama.cpp is running: $a" -ForegroundColor Green; Open-Page $a }
+    else { Write-Host "`nThe list: $LlamaIni" -ForegroundColor DarkGray }
+}
 # ---- the same panel in the window. The controls are made from $OptionSpec.
 $ArchiveXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -7522,7 +9187,8 @@ function Invoke-RowMenu($Tag) {
         if ($op -eq 'open') { $f = Find-ModelFolder $name; if (-not $f) { Show-Message 'Nothing is there yet.' } else { Invoke-Item -LiteralPath $f }; return }
         if ($op -eq 'group') { Add-Log (Invoke-QueueGroup $value @($name) ''); Update-Manager; return }
         if ($op -eq 'tick') { if (-not $script:Ticked.Remove($name)) { $null = $script:Ticked.Add($name) }; Update-Group; return }
-        if ($op -in 'pause', 'play', 'remove') { Invoke-QueueAction $op $name; Update-Manager; return }
+        if ($op -eq 'remove') { Invoke-Remove @($name) $false; Update-Manager; return }
+        if ($op -in 'pause', 'play') { Invoke-QueueAction $op $name; Update-Manager; return }
         if ($op -eq 'pick') { $item = Get-QueueItem $name; $value = Select-FolderBox "Destination of $name" $(if ($item -and $item.Dest) { $item.Dest } else { $script:Root }); if (-not $value) { return } }
         Add-Log "$name`: $(Set-ItemDest $name $value)"
         Update-Manager
@@ -7630,6 +9296,367 @@ function Show-Tree {
     Update-TreeBody
     $script:TreeWin.Show(); $null = $script:TreeWin.Activate()
 }
+# ---- temporary files in the window: the same screen as on the page
+$TempXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Temporary files" Width="760" Height="640" MinWidth="520" MinHeight="380"
+        ShowInTaskbar="False" WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13">
+  <DockPanel Margin="18">
+    <TextBlock x:Name="TempHead" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8"/>
+    <WrapPanel x:Name="TempTools" DockPanel.Dock="Top" Margin="0,0,0,8"/>
+    <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="0,12,0,0">
+      <Button x:Name="TempClose" Content="Close" MinWidth="90" IsCancel="True" Margin="0,0,8,0"/>
+      <Button x:Name="TempResume" Content="Continue selected" MinWidth="130" Margin="0,0,8,0"/>
+      <Button x:Name="TempGo" Content="Delete selected" MinWidth="150" FontWeight="SemiBold"/>
+    </WrapPanel>
+    <TextBlock x:Name="TempStatus" DockPanel.Dock="Bottom" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,10,0,0" MinHeight="20" AutomationProperties.LiveSetting="Polite"/>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel x:Name="TempBody" Margin="0,0,10,0"/>
+    </ScrollViewer>
+  </DockPanel>
+</Window>
+'@
+$ChoiceXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="AI Model Downloader" Width="520" SizeToContent="Height" ResizeMode="NoResize"
+        ShowInTaskbar="False" WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13">
+  <StackPanel Margin="18">
+    <TextBlock x:Name="ChoiceTitle" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="16" Margin="0,0,0,8"/>
+    <TextBlock x:Name="ChoiceText" TextWrapping="Wrap"/>
+    <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto"><TextBlock x:Name="ChoiceList" TextWrapping="Wrap" Margin="12,8,0,8"/></ScrollViewer>
+    <TextBlock x:Name="ChoiceMore" TextWrapping="Wrap"/>
+    <WrapPanel x:Name="ChoiceButtons" HorizontalAlignment="Right" Margin="0,14,0,0"/>
+  </StackPanel>
+</Window>
+'@
+$script:TempWin = $null; $script:TempUI = @{}; $script:TempData = $null
+$script:TempAt = $null                 # the item you are looking into, or nothing for all items
+$script:TempAsk = $false               # the question at the start
+$script:TempPicked = [System.Collections.Generic.HashSet[string]]::new(); $script:TempTodo = @{}
+$script:GoneOpen = $false
+$script:TempShown = 0                  # the last outcome that was shown
+$TempWords = @{ left = 'Not in your queue'; failed = 'Stopped after errors'; paused = 'Paused'; waiting = 'Waiting in the queue'; running = 'Downloading now'; moving = 'Complete, moving to its folder' }
+
+# A question with buttons of its own: @('answer', 'text'), ... The first one is Escape. Returns the answer.
+function Show-Choice([string]$Title, [string]$Text, [string[]]$List, [string]$More, $Buttons, $Owner = $script:Window) {
+    $w = [System.Windows.Markup.XamlReader]::Parse($ChoiceXaml)
+    $w.Resources.MergedDictionaries.Add($script:Window.Resources)
+    $w.SetResourceReference([System.Windows.Controls.Control]::BackgroundProperty, 'Panel')
+    $w.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Fg')
+    $w.Owner = $Owner
+    $w.FindName('ChoiceTitle').Text = $Title; $w.FindName('ChoiceText').Text = $Text; $w.FindName('ChoiceMore').Text = $More
+    $w.FindName('ChoiceList').Text = (@($List) | Select-Object -First 200) -join "`n"
+    if (-not $List) { $w.FindName('ChoiceList').Visibility = 'Collapsed' }
+    $script:ChoiceSaid = "$($Buttons[0][0])"; $first = $true
+    foreach ($x in $Buttons) {
+        $b = [System.Windows.Controls.Button]::new(); $b.Content = $x[1]; $b.Tag = $x[0]; $b.MinWidth = 90; $b.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0); $b.IsCancel = $first; $first = $false
+        $b.Add_Click({ $script:ChoiceSaid = "$($this.Tag)"; [System.Windows.Window]::GetWindow($this).DialogResult = $true })
+        $null = $w.FindName('ChoiceButtons').Children.Add($b)
+    }
+    $null = $w.ShowDialog()
+    $script:ChoiceSaid
+}
+# Remove in the download manager: what was fetched can go as well.
+function Invoke-Remove([string[]]$Names, [bool]$Group) {
+    $has = @(Get-QueueView | Where-Object { $_.Tmp -and $Names -contains $_.Name })
+    if ($has.Count) {
+        $owner = if ($script:Manager -and $script:Manager.IsVisible) { $script:Manager } else { $script:Window }
+        $said = Show-Choice $(if ($Names.Count -gt 1) { "Remove $($Names.Count) downloads" } else { 'Remove this download' }) $(if ($has.Count -eq $Names.Count) { 'Should the temporary files be deleted too?' } else { "$($has.Count) of them $(if ($has.Count -eq 1) { 'has' } else { 'have' }) temporary files. Should those be deleted too?" }) @($has | ForEach-Object { "$($_.Name)$(if ($_.Done -gt 0) { ", $(Format-Size $_.Done) fetched" })" }) 'Deleted files cannot be brought back. If you keep them, you can continue later from where it stopped.' @(@('', 'Cancel'), @('only', 'Remove, keep the files'), @('files', 'Remove and delete files')) $owner
+        if (-not $said) { return }
+        if ($said -eq 'files') { Add-Log (Remove-WithFiles $Names); return }
+    }
+    if ($Group) { Add-Log (Invoke-QueueGroup 'remove' $Names '') } else { Invoke-QueueAction 'remove' $Names[0] }
+}
+# Taken off the queue because the files were deleted outside the app
+function Show-TempGone {
+    $names = @($script:TempGone | ForEach-Object { $_.Name }); $n = $names.Count
+    if (-not $n) { return }
+    $said = Show-Choice 'Removed from the download manager' "The temporary files of $(if ($n -eq 1) { 'this download' } else { "these $n downloads" }) were deleted outside the app, so $(if ($n -eq 1) { 'it was' } else { 'they were' }) taken out of the queue." $names 'Put back starts from the beginning.' @(@('ok', 'OK'), @('back', $(if ($n -eq 1) { 'Put it back' } else { 'Put them back' })))
+    $t = Close-TempGone ($said -eq 'back'); if ($t) { Add-Log $t }
+    Update-Marks; Update-Manager
+}
+
+function Get-TempKey($I) { "$($I.temp)|$($I.leaf)" }
+function New-TempTool([string]$Text, [scriptblock]$Do, $With = $null) {
+    $b = [System.Windows.Controls.Button]::new(); $b.Content = $Text -replace '_', '__'; $b.Tag = @{ Do = $Do; With = $With }; $b.Margin = [System.Windows.Thickness]::new(0, 0, 8, 4)
+    $b.Add_Click({ $t = $this.Tag; try { & $t.Do $t.With } catch { $script:TempUI.TempStatus.Text = $_.Exception.Message } })
+    $null = $script:TempUI.TempTools.Children.Add($b)
+}
+# One line: a box to tick (or a choice at the start), the name, the size, and what is known about it
+function Add-TempRow([string]$Key, [string]$Name, [string]$Size, [string]$Facts, [string]$Color, [bool]$Can, $Open, $Choices) {
+    $row = [System.Windows.Controls.DockPanel]::new(); $row.Margin = [System.Windows.Thickness]::new(0, 0, 0, 12)
+    $gap = [System.Windows.Thickness]::new(0, 2, 10, 0)
+    if ($Choices) {
+        $c = [System.Windows.Controls.ComboBox]::new(); $c.Tag = $Key; $c.MinWidth = 190; $c.VerticalAlignment = 'Center'
+        foreach ($x in $Choices) { $i = [System.Windows.Controls.ComboBoxItem]::new(); $i.Content = $x[1]; $i.Tag = $x[0]; $null = $c.Items.Add($i); if ($x[0] -eq "$($script:TempTodo[$Key])") { $c.SelectedItem = $i } }
+        [System.Windows.Automation.AutomationProperties]::SetName($c, "What to do with $Name")
+        $c.Add_SelectionChanged({ $script:TempTodo["$($this.Tag)"] = "$($this.SelectedItem.Tag)"; Update-TempButtons })
+        [System.Windows.Controls.DockPanel]::SetDock($c, 'Right'); $null = $row.Children.Add($c)
+    }
+    else {
+        $s = New-ArcText $Size 'Fg' 2; $s.TextWrapping = 'NoWrap'; $s.Margin = [System.Windows.Thickness]::new(10, 2, 0, 0); [System.Windows.Controls.DockPanel]::SetDock($s, 'Right'); $null = $row.Children.Add($s)
+        $t = [System.Windows.Controls.CheckBox]::new(); $t.Tag = $Key; $t.IsEnabled = $Can; $t.IsChecked = $script:TempPicked.Contains($Key); $t.Margin = $gap; $t.VerticalAlignment = 'Top'
+        [System.Windows.Automation.AutomationProperties]::SetName($t, "Select $Name")
+        $t.Add_Click({ if ($this.IsChecked) { $null = $script:TempPicked.Add("$($this.Tag)") } else { $null = $script:TempPicked.Remove("$($this.Tag)") }; Update-TempButtons })
+        [System.Windows.Controls.DockPanel]::SetDock($t, 'Left'); $null = $row.Children.Add($t)
+    }
+    $text = [System.Windows.Controls.StackPanel]::new()
+    $n = New-ArcText $Name 'Fg'; $n.FontWeight = 'SemiBold'; $n.Margin = [System.Windows.Thickness]::new(0)
+    if ($Open) {
+        $n.TextDecorations = [System.Windows.TextDecorations]::Underline
+        $b = [System.Windows.Controls.Button]::new(); $b.Style = $script:Window.FindResource('CategoryHeader'); $b.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe UI'); $b.FontSize = 13; $b.Margin = [System.Windows.Thickness]::new(0); $b.Content = $n; $b.Tag = $Open
+        [System.Windows.Automation.AutomationProperties]::SetName($b, "Show the files of $Name")
+        $b.Add_Click({ Open-TempItem $this.Tag })
+        $null = $text.Children.Add($b)
+    }
+    else { $null = $text.Children.Add($n) }
+    if ($Facts) { $f = New-ArcText $Facts $(if ($Color) { $Color } else { 'Muted' }); $f.FontSize = 12; $null = $text.Children.Add($f) }
+    $null = $row.Children.Add($text)
+    $null = $script:TempUI.TempBody.Children.Add($row)
+}
+function Get-TempShown { @($script:TempData.items | Where-Object { -not $script:TempAsk -or ($_.state -eq 'left' -and -not $_.kept) }) }
+function Update-TempButtons {
+    $ui = $script:TempUI
+    if ($script:TempAsk) {
+        $n = @(Get-TempShown | Where-Object { $script:TempTodo[(Get-TempKey $_)] }).Count
+        $ui.TempClose.Content = 'Decide later'; $ui.TempResume.Visibility = 'Collapsed'; $ui.TempGo.Content = if ($n) { "Do this for $n" } else { 'Do this' }; $ui.TempGo.IsEnabled = [bool]$n
+        return
+    }
+    $key = { param($i) if ($script:TempAt) { $i.sub } else { Get-TempKey $i } }
+    $pick = @($script:TempData.items | Where-Object { $script:TempPicked.Contains((& $key $_)) }); $can = @($pick | Where-Object { $_.can })
+    $ui.TempClose.Content = 'Close'
+    $ui.TempResume.Visibility = if ($can.Count) { 'Visible' } else { 'Collapsed' }; $ui.TempResume.Content = "Continue $($can.Count)"
+    $ui.TempGo.Content = if ($pick.Count) { "Delete $($pick.Count), $(Format-Size ([long]($pick | ForEach-Object { $_.size } | Measure-Object -Sum).Sum))" } else { 'Delete selected' }; $ui.TempGo.IsEnabled = [bool]$pick.Count
+}
+function Update-TempWin {
+    $ui = $script:TempUI; $at = $script:TempAt
+    $script:TempData = if ($at) { Get-TempFolder $at.temp $at.leaf $at.sub } else { Get-TempView }
+    $d = $script:TempData
+    $ui.TempBody.Children.Clear(); $ui.TempTools.Children.Clear()
+    $script:TempWin.Title = if ($script:TempAsk) { 'Found in your temporary folder' } else { 'Temporary files' }
+    if ($at) {
+        $parts = @($d.sub -split '/' | Where-Object { $_ }); $busy = $at.state -in 'running', 'moving'
+        $ui.TempHead.Text = "$($at.name)$(if ($parts.Count) { " \ $($parts -join ' \ ')" })"
+        New-TempTool 'All items' { Open-TempItem $null }
+        if ($parts.Count) { New-TempTool 'Up one folder' { param($up) Open-TempItem $up } @{ temp = $at.temp; leaf = $at.leaf; name = $at.name; state = $at.state; ours = $at.ours; sub = (@($parts | Select-Object -SkipLast 1) -join '/') } }
+        if ($busy) { $ui.TempStatus.Text = 'Pause this download first if you want to delete files in it.' }
+        foreach ($i in $d.items) {
+            $open = if ($i.dir -and -not $i.link) { @{ temp = $at.temp; leaf = $at.leaf; name = $at.name; state = $at.state; ours = $at.ours; sub = $i.sub } }
+            $facts = @($(if ($open) { "Folder, $($i.files) file$(if ($i.files -ne 1) { 's' })" }), $i.note, $i.at) | Where-Object { $_ }
+            Add-TempRow $i.sub $i.name $(if ($i.link) { 'Link' } else { "$(if ($i.more) { 'over ' })$(Format-Size $i.size)" }) ($facts -join ', ') '' (-not $i.fixed -and -not $busy) $open $null
+        }
+        if ($d.count -gt $d.items.Count) { $null = $ui.TempBody.Children.Add((New-ArcText "$($d.count - $d.items.Count) more are not shown." 'Muted')) }
+        if (-not $d.items.Count) { $null = $ui.TempBody.Children.Add((New-ArcText 'This folder is empty.' 'Muted')) }
+        Update-TempButtons; return
+    }
+    $list = @(Get-TempShown); $where = @($d.folders | ForEach-Object { $_.path }) -join ' and '
+    $ui.TempHead.Text = if ($d.lost) { "$($d.path) is not connected right now, so nothing in it can be shown. Your queue stays as it is." }
+    elseif (-not @($d.folders).Count) { 'You keep unfinished downloads in the same folder as the finished ones, so there is no temporary folder to look through. Choose one with Change Folder.' }
+    elseif ($script:TempAsk) { "$(if ($list.Count -eq 1) { 'This is' } else { 'These are' }) in $where, but not in your download queue. What should happen?" }
+    elseif ($list.Count) { "$($list.Count) item$(if ($list.Count -ne 1) { 's' }) in $where, $(Format-Size ([long]($list | ForEach-Object { $_.size } | Measure-Object -Sum).Sum)). Press a name to see its files." }
+    else { "$where is empty." }
+    if ($list.Count -gt 1) {
+        if ($script:TempAsk) {
+            $all = { param($v) foreach ($i in Get-TempShown) { if ($v -ne 'resume' -or $i.can) { $script:TempTodo[(Get-TempKey $i)] = $v } }; Update-TempWin }
+            if (@($list | Where-Object { $_.can }).Count) { New-TempTool 'Continue all' $all 'resume' }
+            New-TempTool 'Delete all' $all 'delete'; New-TempTool 'Keep all' $all 'keep'
+        }
+        else {
+            $all = { param($v) $script:TempPicked.Clear(); foreach ($i in $script:TempData.items) { if ($i.state -ne 'moving' -and ($v -eq 'all' -or $v -eq $i.state)) { $null = $script:TempPicked.Add((Get-TempKey $i)) } }; Update-TempWin }
+            New-TempTool 'Select all' $all 'all'; New-TempTool 'None' $all 'none'
+            if (@($list | Where-Object { $_.state -eq 'left' }).Count) { New-TempTool 'Not in the queue' $all 'left' }
+        }
+    }
+    foreach ($i in $list) {
+        $facts = @($(if (-not $script:TempAsk) { if ($i.kept) { 'Kept, not in your queue' } else { $TempWords[$i.state] } }), $(if (-not $i.ours) { 'not made by this app' } elseif ($i.whole) { 'complete, not moved yet' } elseif ($i.total -gt 0) { "$(Format-Size $i.have) of $(Format-Size $i.total) fetched" }), $(if ($i.dir) { "$($i.files)$(if ($i.more) { ' or more' }) file$(if ($i.files -ne 1) { 's' })" }), "last change $(if ($i.days -lt 1) { 'today' } elseif ($i.days -eq 1) { 'yesterday' } else { "$($i.days) days ago" })") | Where-Object { $_ }
+        $size = if ($i.link) { 'Link' } else { "$(if ($i.more) { 'over ' })$(Format-Size $i.size)" }
+        $open = if ($i.dir) { @{ temp = $i.temp; leaf = $i.leaf; name = $i.name; state = $i.state; ours = $i.ours; sub = '' } }
+        $choices = if ($script:TempAsk) { , @('', 'Decide later'); if ($i.can) { , @('resume', $(if ($i.whole) { 'Finish it' } else { 'Continue download' })) }; , @('delete', 'Delete'); , @('keep', 'Keep, do not ask again') }
+        Add-TempRow (Get-TempKey $i) $(if ($script:TempAsk) { "$($i.name), $size" } else { $i.name }) $size ($facts -join ', ') $(if ($i.state -eq 'failed') { 'Bad' } elseif ($i.state -eq 'left' -and -not $script:TempAsk) { 'Warn' } else { 'Muted' }) ($i.state -ne 'moving') $(if (-not $script:TempAsk) { $open }) $choices
+    }
+    if (-not $list.Count -and @($d.busy).Count) { $null = $ui.TempBody.Children.Add((New-ArcText 'Deleting. This can take a moment.' 'Muted')) }
+    Update-TempButtons
+}
+function Open-TempItem($At) { $script:TempAt = $At; $script:TempPicked.Clear(); $script:TempUI.TempStatus.Text = ''; try { Update-TempWin } catch { $script:TempAt = $null; $script:TempUI.TempStatus.Text = $_.Exception.Message; Update-TempWin } }
+function Confirm-TempDelete($List, [string]$More) {
+    $sum = [long]($List | ForEach-Object { $_.size } | Measure-Object -Sum).Sum
+    (Show-Choice "Delete $(if ($List.Count -eq 1) { 'this' } else { "$($List.Count) items" }) for good?" "$(Format-Size $sum) will be deleted. This cannot be undone." @($List | ForEach-Object { "$($_.name), $(Format-Size $_.size)" }) $More @(@('', 'Cancel'), @('yes', 'Delete for good')) $script:TempWin) -eq 'yes'
+}
+function Invoke-TempButton([string]$What) {
+    $ui = $script:TempUI; $names = { param($l) @{ items = @($l | ForEach-Object { @{ temp = $_.temp; name = $_.leaf } }) } }
+    try {
+        if ($script:TempAsk) {
+            $list = @(Get-TempShown); $by = @{}; foreach ($k in 'keep', 'resume', 'delete') { $by[$k] = @($list | Where-Object { $script:TempTodo[(Get-TempKey $_)] -eq $k }) }
+            if ($by.delete.Count -and -not (Confirm-TempDelete $by.delete '')) { return }
+            $said = @(foreach ($k in 'keep', 'resume', 'delete') { if ($by[$k].Count) { Invoke-TempAction $k (& $names $by[$k]) } })
+            foreach ($t in $said) { Add-Log $t }; $script:TempTodo.Clear(); Update-Marks; Update-Manager; Update-TempWin; $ui.TempStatus.Text = $said -join ' '
+            if (-not @(Get-TempShown).Count) { $script:TempWin.Hide() }
+            return
+        }
+        if ($script:TempAt) {
+            $at = $script:TempAt; $pick = @($script:TempData.items | Where-Object { $script:TempPicked.Contains("$($_.sub)") }); if (-not $pick.Count) { return }
+            if (-not (Confirm-TempDelete $pick $(if ($at.ours -and $at.state -ne 'left') { "$($at.name) stays in your queue and fetches these again. To get rid of the whole download, go back to All items and delete it there." }))) { return }
+            $t = Remove-TempFiles $at.temp $at.leaf @($pick | ForEach-Object { $_.sub }); $script:TempPicked.Clear(); Update-Marks; Update-Manager; Update-TempWin; $ui.TempStatus.Text = $t; return
+        }
+        $pick = @($script:TempData.items | Where-Object { $script:TempPicked.Contains((Get-TempKey $_)) }); if ($What -eq 'resume') { $pick = @($pick | Where-Object { $_.can }) }
+        if (-not $pick.Count) { return }
+        $q = @($pick | Where-Object { $_.state -ne 'left' }).Count
+        if ($What -eq 'delete' -and -not (Confirm-TempDelete $pick $(if ($q) { "$(if ($pick.Count -eq 1) { 'It is' } elseif ($q -eq 1) { 'One of them is' } else { "$q of them are" }) in your queue and will be removed from the download manager as well." }))) { return }
+        $t = Invoke-TempAction $What (& $names $pick); $script:TempPicked.Clear(); Update-Marks; Update-Manager; Update-TempWin; $ui.TempStatus.Text = $t
+    }
+    catch { $ui.TempStatus.Text = $_.Exception.Message }
+}
+function Show-Temp([switch]$Ask) {
+    if (-not $script:TempWin) {
+        $w = [System.Windows.Markup.XamlReader]::Parse($TempXaml)
+        $script:TempWin = $w
+        $w.Resources.MergedDictionaries.Add($script:Window.Resources)
+        $w.SetResourceReference([System.Windows.Controls.Control]::BackgroundProperty, 'Panel')
+        $w.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Fg')
+        $w.Owner = $script:Window
+        foreach ($n in 'TempHead', 'TempTools', 'TempClose', 'TempResume', 'TempGo', 'TempStatus', 'TempBody') { $script:TempUI[$n] = $w.FindName($n) }
+        $w.Add_Closing({ param($from, $e) if (-not $script:Leaving) { $e.Cancel = $true; $script:TempWin.Hide() } })
+        $w.Add_IsVisibleChanged({ if (-not $script:TempWin.IsVisible -and $script:TempAsk) { $script:TempAsk = $false; $script:TempDue = $false } })
+        $script:TempUI.TempClose.Add_Click({ $script:TempWin.Hide() })
+        $script:TempUI.TempResume.Add_Click({ Invoke-TempButton 'resume' })
+        $script:TempUI.TempGo.Add_Click({ Invoke-TempButton 'delete' })
+    }
+    $script:TempAsk = [bool]$Ask; $script:TempAt = $null; $script:TempPicked.Clear(); $script:TempTodo.Clear(); $script:TempUI.TempStatus.Text = ''; $script:TempShown = $script:TempNo
+    Update-TempWin
+    $script:TempWin.Show(); $null = $script:TempWin.Activate()
+}
+# Once a second: the outcome of a deletion, and downloads whose files disappeared
+function Update-TempNews {
+    if ($script:TempShown -ne $script:TempNo) {
+        $script:TempShown = $script:TempNo
+        if ($script:TempWin -and $script:TempWin.IsVisible) { try { Update-TempWin } catch { $script:TempAt = $null; Update-TempWin }; $script:TempUI.TempStatus.Text = $script:TempNote }
+        else { $script:UI.StatusText.Text = $script:TempNote }
+    }
+    if ($script:TempAsk -and -not $script:TempDue -and $script:TempWin -and $script:TempWin.IsVisible) { $script:TempWin.Hide() }    # answered on the phone
+    # Shown after this round of the clock, so the downloads go on behind it.
+    if ($script:TempGone.Count -and -not $script:GoneOpen) { $script:GoneOpen = $true; $null = $script:Window.Dispatcher.BeginInvoke([Action] { try { Show-TempGone } catch { Add-Log "WARNING: $($_.Exception.Message)" } finally { $script:GoneOpen = $false } }) }
+}
+# ---- the description in the window: a second box beside the one with the facts
+$script:TipLive = $null
+# Made when the box opens, not for all cards beforehand, so the list appears sooner.
+$script:TipOpen = [scriptblock] { param($from) try { Open-CardTip $from } catch { $from.ToolTip = Get-CardTip $ByNo[[int]$from.Tag] } }
+function Set-CardTip($Card) {
+    if ($Card.ToolTip) { return }
+    $Card.ToolTip = $ByNo[[int]$Card.Tag].Name    # only a stand-in; without any text the box would not open
+    $Card.Add_ToolTipOpening($script:TipOpen)
+}
+function New-TipBox([double]$Width) {
+    $b = [System.Windows.Controls.Border]::new(); $b.Width = $Width; $b.Padding = [System.Windows.Thickness]::new(12, 10, 12, 8); $b.CornerRadius = [System.Windows.CornerRadius]::new(6)
+    $b.BorderThickness = [System.Windows.Thickness]::new(1); $b.VerticalAlignment = 'Top'
+    $b.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'Panel'); $b.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, 'Accent')
+    $b.Child = [System.Windows.Controls.StackPanel]::new()
+    $b
+}
+function Open-CardTip($Card) {
+    $m = $ByNo[[int]$Card.Tag]
+    $tip = [System.Windows.Controls.ToolTip]::new(); $tip.Resources.MergedDictionaries.Add($script:Window.Resources)
+    $tip.Background = [System.Windows.Media.Brushes]::Transparent; $tip.BorderThickness = [System.Windows.Thickness]::new(0); $tip.Padding = [System.Windows.Thickness]::new(0); $tip.HasDropShadow = $false
+    $facts = New-TipBox 300; $what = New-TipBox 340; $what.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
+    $t = New-ArcText (Get-CardTip $m); $t.FontSize = 12; $null = $facts.Child.Children.Add($t)
+    $both = [System.Windows.Controls.StackPanel]::new(); $both.Orientation = 'Horizontal'; $null = $both.Children.Add($facts); $null = $both.Children.Add($what)
+    $tip.Content = $both
+    $view = Get-AboutView $m; Add-AboutText $what.Child $view
+    $script:TipLive = @{ Tip = $tip; Model = $m; Panel = $what.Child; Busy = $view.busy; Shown = $false }
+    $Card.ToolTip = $tip
+}
+function Add-AboutText($Panel, $View) {
+    $Panel.Children.Clear()
+    $head = { param($s) $t = New-ArcText $s 'Heading' 6; $t.FontWeight = 'SemiBold'; $t.FontSize = 12; $t.Margin = [System.Windows.Thickness]::new(0, $(if ($Panel.Children.Count) { 6 } else { 0 }), 0, 2); $null = $Panel.Children.Add($t) }
+    $line = { param($s, $c) $t = New-ArcText $s $c; $t.FontSize = 12; $t.Margin = [System.Windows.Thickness]::new(0, 0, 0, 3); $null = $Panel.Children.Add($t) }
+    & $head 'What it is'; & $line $View.what 'Fg'
+    if ($View.maker) { & $head "In the maker's words"; & $line $View.maker 'Muted' } elseif ($View.busy) { & $line "Fetching the maker's own summary..." 'Muted' }
+    if ($View.version.Count) { & $head 'What the version means'; foreach ($v in $View.version) { & $line $v 'Fg' } }
+    foreach ($s in $View.needs) {
+        $got = @($s.items | Where-Object { $_.here }); $rest = @($s.items | Where-Object { -not $_.here })
+        & $head (Get-NeedHead $s)
+        foreach ($i in $(if ($s.one -and $got.Count) { $got } else { $got + $rest })) {
+            $row = [System.Windows.Controls.StackPanel]::new(); $row.Orientation = 'Horizontal'; $row.Margin = [System.Windows.Thickness]::new(0, 0, 0, 3)
+            $mark = New-ArcText $(if ($i.here) { "$([char]0x2713)" } else { '!' }) $(if ($i.here) { 'Good' } else { 'Warn' }); $mark.FontWeight = 'Bold'; $mark.Width = 16; $mark.FontSize = 13; $mark.Margin = [System.Windows.Thickness]::new(0)
+            $name = New-ArcText "$($i.name), $(Get-NeedWord $i)" 'Fg'; $name.FontSize = 12; $name.Width = 295; $name.Margin = [System.Windows.Thickness]::new(0)
+            $null = $row.Children.Add($mark); $null = $row.Children.Add($name); $null = $Panel.Children.Add($row)
+        }
+        if ($s.one -and $got.Count -and $rest.Count) { & $line "Also: $(@($rest | ForEach-Object { $_.name }) -join ', ')." 'Muted' }
+    }
+}
+# The maker's words can arrive while the box is open.
+function Update-OpenTip {
+    $l = $script:TipLive; if (-not $l) { return }
+    if ($l.Tip.IsOpen) { $l.Shown = $true } elseif ($l.Shown) { $script:TipLive = $null; return } else { return }
+    if ($l.Busy) { $v = Get-AboutView $l.Model; Add-AboutText $l.Panel $v; $l.Busy = $v.busy }
+}
+# ---- llama.cpp in the window: the same screen as on the page
+$LlamaXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="llama.cpp" Width="720" Height="620" MinWidth="520" MinHeight="380"
+        ShowInTaskbar="False" WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13">
+  <DockPanel Margin="18">
+    <TextBlock x:Name="LlHead" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8"/>
+    <TextBlock x:Name="LlExe" DockPanel.Dock="Top" TextWrapping="Wrap" FontSize="12" Margin="0,0,0,10"/>
+    <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+      <Button x:Name="LlList" Content="Update the model list" Margin="0,0,8,4"/>
+      <Button x:Name="LlStart" Content="Start llama.cpp" FontWeight="SemiBold" Margin="0,0,8,4"/>
+      <Button x:Name="LlStop" Content="Stop llama.cpp" Margin="0,0,8,4"/>
+      <Button x:Name="LlGet" Content="Get llama.cpp" Margin="0,0,8,4"/>
+    </WrapPanel>
+    <TextBlock x:Name="LlStatus" DockPanel.Dock="Top" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,2,0,8" MinHeight="20" AutomationProperties.LiveSetting="Polite"/>
+    <Button x:Name="LlClose" DockPanel.Dock="Bottom" Content="Close" MinWidth="90" IsCancel="True" HorizontalAlignment="Right" Margin="0,12,0,0"/>
+    <TextBox x:Name="LlCommand" DockPanel.Dock="Bottom" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12" Margin="0,2,0,0" AutomationProperties.Name="For your own start command"/>
+    <TextBlock x:Name="LlOwn" DockPanel.Dock="Bottom" TextWrapping="Wrap" FontSize="12" Margin="0,10,0,0" Text="To use the list with your own start command, add this. Lines that you add to the list yourself stay."/>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel x:Name="LlBody" Margin="0,0,10,0"/>
+    </ScrollViewer>
+  </DockPanel>
+</Window>
+'@
+$script:LlamaWin = $null; $script:LlamaUI = @{}; $script:LlamaShown = 0; $script:LlamaWas = ''
+$LlamaUse = @{ chat = 'chat'; search = 'search by meaning'; rank = 'sorts search results' }
+function Update-LlamaWin {
+    $ui = $script:LlamaUI; $v = Get-LlamaView; $n = @($v.rows).Count; $busy = [bool]$v.state.busy
+    $ui.LlHead.Text = if ($n) { "$n of your models $(if ($n -eq 1) { 'is' } else { 'are' }) in the list for llama.cpp. The list follows your downloads by itself. Nothing is moved or copied." } else { 'The app makes a list of your models, so that llama.cpp finds them. Nothing is moved or copied.' }
+    $ui.LlExe.Text = Get-LlamaText $v; $ui.LlExe.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $(if ($v.looked -and -not $v.gpu) { 'Warn' } else { 'Muted' }))
+    $ui.LlStart.Content = if ($v.on) { 'Open the chat page' } else { 'Start llama.cpp' }
+    $ui.LlStop.Visibility = if ($v.on) { 'Visible' } else { 'Collapsed' }
+    $ui.LlGet.Content = if (-not $v.exe) { 'Get llama.cpp' } elseif ($v.gpu) { 'Get the newest version' } else { 'Get the graphics card version' }
+    foreach ($k in 'LlList', 'LlStart', 'LlStop', 'LlGet') { $ui[$k].IsEnabled = -not $busy }
+    $ui.LlCommand.Text = "--models-preset `"$($v.list)`""
+    $ui.LlBody.Children.Clear()
+    foreach ($r in $v.rows) { $t = New-ArcText $r.name 'Fg' 4; $t.FontWeight = 'SemiBold'; $t.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0); $null = $ui.LlBody.Children.Add($t); $null = $ui.LlBody.Children.Add((New-ArcText ((@($LlamaUse["$($r.use)"], $(if ($r.sees) { 'reads pictures' }), (Format-Size ([long]$r.size))) | Where-Object { $_ }) -join ', ') 'Muted')) }
+    if (-not $n) { $null = $ui.LlBody.Children.Add((New-ArcText $(if ($busy) { 'Looking through your downloads...' } else { 'No finished GGUF model yet.' }) 'Muted' 8)) }
+    foreach ($g in @($v.left | Group-Object { $_.why })) { $t = New-ArcText "$($g.Count) not in the list: $($g.Name)" 'Fg' 12; $t.FontWeight = 'SemiBold'; $null = $ui.LlBody.Children.Add($t); $null = $ui.LlBody.Children.Add((New-ArcText (@($g.Group | ForEach-Object { $_.name }) -join ', ') 'Muted')) }
+    if ($busy) { $ui.LlStatus.Text = $v.state.busy } elseif ($ui.LlStatus.Text -like '*...') { $ui.LlStatus.Text = '' }
+    $script:LlamaWas = $v.state.busy
+}
+function Show-Llama {
+    if (-not $script:LlamaWin) {
+        $w = [System.Windows.Markup.XamlReader]::Parse($LlamaXaml); $script:LlamaWin = $w
+        $w.Resources.MergedDictionaries.Add($script:Window.Resources)
+        $w.SetResourceReference([System.Windows.Controls.Control]::BackgroundProperty, 'Panel'); $w.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Fg')
+        $w.Owner = $script:Window
+        foreach ($n in 'LlHead', 'LlExe', 'LlList', 'LlStart', 'LlStop', 'LlGet', 'LlStatus', 'LlClose', 'LlCommand', 'LlOwn', 'LlBody') { $script:LlamaUI[$n] = $w.FindName($n) }
+        $w.Add_Closing({ param($from, $e) if (-not $script:Leaving) { $e.Cancel = $true; $script:LlamaWin.Hide() } })
+        $script:LlamaUI.LlClose.Add_Click({ $script:LlamaWin.Hide() })
+        foreach ($p in @('LlList', 'update'), @('LlStart', 'start'), @('LlStop', 'stop'), @('LlGet', 'get')) { $script:LlamaUI[$p[0]].Tag = $p[1]; $script:LlamaUI[$p[0]].Add_Click({ try { $null = Request-Llama "$($this.Tag)"; Update-LlamaWin } catch { $script:LlamaUI.LlStatus.Text = $_.Exception.Message } }) }
+    }
+    $script:LlamaUI.LlStatus.Text = ''; $script:LlamaShown = $script:LlamaNo
+    Update-LlamaWin
+    $script:LlamaWin.Show(); $null = $script:LlamaWin.Activate()
+}
+# Once a second: what came out of it
+function Update-LlamaNews {
+    $new = $script:LlamaShown -ne $script:LlamaNo; $script:LlamaShown = $script:LlamaNo
+    if ($script:LlamaWin -and $script:LlamaWin.IsVisible) {
+        if ($new -or $script:LlamaWas -ne (Get-LlamaState).busy) { Update-LlamaWin; if ($new) { $script:LlamaUI.LlStatus.Text = $script:LlamaNote } }
+    }
+    elseif ($new) { $script:UI.StatusText.Text = $script:LlamaNote }
+}
 
 # ------------------------------------------------------------ window: ticking and dragging in the download manager ------------------------------------------------------------
 
@@ -7668,7 +9695,7 @@ function Set-Ticked([string]$Which) {
     if ($Which -in 'paused', 'failed' -and -not $script:Ticked.Count) { Add-Log "Nothing is $(if ($Which -eq 'paused') { 'paused' } else { 'stopped after errors' })." }
     Update-Group
 }
-function Invoke-GroupButton([string]$What) { Invoke-ManagerTool { Invoke-QueueGroup $What @($script:Ticked) '' } }
+function Invoke-GroupButton([string]$What) { if ($What -eq 'remove') { Invoke-ManagerTool { Invoke-Remove @($script:Ticked) $true }; Update-Manager; return }; Invoke-ManagerTool { Invoke-QueueGroup $What @($script:Ticked) '' } }
 
 function Start-RowDrag($Grip) {
     $name = "$($Grip.Tag)"
@@ -7771,7 +9798,7 @@ function Get-ListMenu {
         $m = $ByNo[[int]$at.Card.Tag]
         New-MenuItem "$(if ($at.Card.IsChecked) { 'Deselect' } else { 'Select' }) $($m.Name)" { param($c) $c.IsChecked = -not $c.IsChecked; Update-Count } $at.Card
         New-MenuItem 'Download just this one' { param($m) $null = Start-Chosen @($m) } $m
-        New-MenuItem 'Show its details' { param($m) Show-Message (Get-CardTip $m) } $m
+        New-MenuItem 'Show its details' { param($m) Show-Message "$(Get-CardTip $m)`n`n$(Get-AboutText (Get-AboutView $m))" } $m
         New-MenuItem 'Open its page' { param($m) Open-Page (Get-Link $m) } $m
     }
     if ($at.Group) {
@@ -7796,6 +9823,8 @@ function Get-ManagerMenu {
     }
     New-MenuItem "Select all ($all)" { Set-Ticked 'all' } '' ([bool]$all)
     New-MenuItem "Deselect all$(if ($n) { " ($n)" })" { Set-Ticked 'none' } '' ([bool]$n)
+    [System.Windows.Controls.Separator]::new()
+    New-MenuItem 'Temporary files...' { Show-Temp }
 }
 # ---- the same Options panel in the window. The settings that used to stand in the side bar move in here.
 $OptionsXaml = @'
@@ -8989,6 +11018,8 @@ $WorkerScript = {
         elseif ($JobMode -eq 'proxy') { Test-Proxy }
         elseif ($JobMode -eq 'whyslow') { Reset-Pause; $Shared.Result = @(Test-WhySlow $Shared.Extra) }
         elseif ($JobMode -eq 'peek') { Reset-Pause; Invoke-Peek $Shared }
+        elseif ($JobMode -eq 'llama') { Reset-Pause; Invoke-LlamaJob $Shared }
+        elseif ($JobMode -eq 'maker') { Reset-Pause; Invoke-Maker $Shared }
         elseif ($JobMode -eq 'pack') { Reset-Pause; foreach ($m in $list) { Compress-Download $m -Force:($script:Archive -eq 'always'); if ($Shared.Pause) { break } } }
         elseif ($JobMode -eq 'unpack') { Reset-Pause; foreach ($m in $list) { Expand-Download $m; if ($Shared.Pause) { break } } }
     }
@@ -9228,9 +11259,12 @@ function Update-Slots {
         $script:Packing.Name = $script:PackNames[0]
         $changed = $true
     }
+    if (Update-Temp) { $changed = $true }
+    $null = Update-Llama
     if (Update-Net) { $changed = $true }
     if (Update-Slow) { $changed = $true }
     Update-Peek
+    if ($script:Maker -or -not $script:MakerTodo.IsEmpty) { Update-Maker }
     if ($script:StartAt -and (Get-Date) -ge $script:StartAt) { $script:StartAt = $null; $changed = $true }
     if ($script:Going -and -not (Test-ProxyReady)) {
         $script:Going = $false; $changed = $true
@@ -9333,11 +11367,14 @@ function Stop-AllSlots([int]$Seconds = 12) {
     $script:Leaving = $true
     Stop-Meter
     if ($script:Refresher) { $script:Refresher.Shared.Closing = $true; $script:Refresher.Shared.Pause = $true; $null = $script:Refresher.Handle.AsyncWaitHandle.WaitOne(8000) }
-    foreach ($w in $script:Keeper, $script:Alerter, $script:Peeker) { if ($w) { $w.Shared.Closing = $true; $w.Shared.Pause = $true; $null = $w.Handle.AsyncWaitHandle.WaitOne(8000) } }
+    foreach ($w in $script:Keeper, $script:Alerter, $script:Peeker, $script:Maker, $script:LlamaWork) { if ($w) { $w.Shared.Closing = $true; $w.Shared.Pause = $true; $null = $w.Handle.AsyncWaitHandle.WaitOne(8000) } }
     if ($script:Packing) { $script:Packing.Shared.Closing = $true; $script:Packing.Shared.Pause = $true; $null = $script:Packing.Handle.AsyncWaitHandle.WaitOne(8000) }
     foreach ($s in $script:Slots.Values) { $s.Shared.Closing = $true; $s.Shared.Pause = $true }
     $until = (Get-Date).AddSeconds($Seconds)
     while (@($script:Slots.Values | Where-Object { -not $_.Handle.IsCompleted }).Count -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 100 }
+    # What was about to be deleted: its download has stopped now, so take it off the queue. Emptying the folder goes on at the next start.
+    foreach ($j in @($script:TempJobs | Where-Object { $_.Name -and $_.Step -eq 'stop' })) { $s = $script:Slots[$j.Name]; if ($s -and $s.Handle.IsCompleted) { Close-Worker $s; $script:Slots.Remove($j.Name) } }
+    if ($script:TempJobs.Count) { $null = Step-TempJobs }
     $script:ResumeNext = $script:Going
     $script:Going = $false
     Save-Queue $false
@@ -9353,15 +11390,27 @@ function Format-Left([double]$Seconds) {
 }
 
 # What the download manager shows. Sizes in bytes, Rate in bytes per second, Left in seconds (0 = not known).
+# What waits looks the same second after second, so its line is worked out again only when something about it changed.
+$script:ViewCache = @{}
 function Get-QueueView {
     $first = $true
+    $rules = "$($script:PeekDrive)|$($script:LimitMBps)"
+    if ($null -eq $script:Peek) { Import-Peek }
+    if ($script:ViewCache.Count -gt $script:Items.Count + 200) { $script:ViewCache.Clear() }
     if ($script:Packing) {
         $f = $script:Packing.Shared.Files['packing']
         [pscustomobject][ordered]@{ Name = $script:Packing.Name; No = 0; State = 'packing'; Note = "$($script:Packing.Shared.Status)"; Done = $(if ($f) { [long]$f.Have } else { 0L }); Total = $(if ($f) { [long]$f.Size } else { 0L }); Rate = 0.0; Left = 0.0; Files = @() }
     }
     foreach ($item in @($script:Items)) {
         $slot = $script:Slots[$item.Name]
-        $view = [ordered]@{ Name = $item.Name; No = $item.No; State = $item.State; Note = ''; Done = 0L; Total = 0L; Rate = 0.0; Left = 0.0; Files = @(); Dest = "$($item.Dest)"; Est = 0.0; EstLeft = 0.0; EstWhy = ''; Count = 0 }
+        if (-not $slot) {
+            $isNext = $first -and $script:Going -and $item.State -eq 'waiting'
+            $tmp = $null -ne $script:TempKnown -and $script:TempKnown.ContainsKey($item.Name)
+            $c = $script:ViewCache[$item.Name]
+            if ($c -and $c.State -eq $item.State -and $c.Next -eq $isNext -and $c.Tmp -eq $tmp -and $c.Rules -eq $rules -and $c.No -eq $item.No -and $c.Dest -eq $item.Dest -and $c.SlowAt -eq $item.SlowAt -and
+                [object]::ReferenceEquals($c.Have, $script:HaveInfo[$item.Name]) -and [object]::ReferenceEquals($c.Peek, $script:Peek[$item.Name])) { if ($isNext) { $first = $false }; $c.View; continue }
+        }
+        $view = [ordered]@{ Name = $item.Name; No = $item.No; State = $item.State; Note = ''; Done = 0L; Total = 0L; Rate = 0.0; Left = 0.0; Files = @(); Dest = "$($item.Dest)"; Est = 0.0; EstLeft = 0.0; EstWhy = ''; Count = 0; Tmp = (Test-HasTemp $item.Name) }
         if ($slot) {
             $s = $slot.Shared
             $finishing = Get-Finishing $s
@@ -9389,7 +11438,11 @@ function Get-QueueView {
             $e = Get-Estimate $item.Name; $view.Est = $e.Rate; $view.EstWhy = $e.Why
             if ($e.Rate -gt 0 -and $view.Total -gt $view.Done) { $view.EstLeft = ($view.Total - $view.Done) / $e.Rate }
             if ($item.SlowAt -and $item.State -eq 'waiting') { $view.Note = "was slow, $(Format-Size $item.SlowRate)/s" }
-            if ($item.State -eq 'waiting' -and $first -and $script:Going) { $view.State = 'next'; $first = $false }
+            if ($isNext) { $view.State = 'next'; $first = $false }
+            $done = [pscustomobject]$view
+            $script:ViewCache[$item.Name] = @{ State = $item.State; Next = $isNext; Tmp = $tmp; Rules = $rules; No = $item.No; Dest = $item.Dest; SlowAt = $item.SlowAt; Have = $have; Peek = $p; View = $done }
+            $done
+            continue
         }
         [pscustomobject]$view
     }
@@ -9710,6 +11763,8 @@ $WindowXaml = @'
             <Button x:Name="FolderButton" Content="Change Folder..."/>
             <Button x:Name="OpenButton" Content="Open Folder"/>
             <Button x:Name="TreeButton" Content="Organize into Folders... (B)" ToolTip="Sorts your downloads into Models, Software and Knowledge, with the sections of this list. You see the plan first."/>
+            <Button x:Name="LlamaButton" Content="llama.cpp... (J)" ToolTip="Gives llama.cpp the list of all your models, starts it and opens its chat page"/>
+            <Button x:Name="TempButton" Content="Temporary Files... (X)" ToolTip="What is in the folder for unfinished downloads. Look inside, delete, or continue."/>
             <ToggleButton x:Name="LogSwitch" Style="{StaticResource Switch}" Content="Status Log" IsChecked="True" Margin="0,12,0,2"/>
             <TextBlock Text="A coloured letter marks a Core pick." TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="11" Margin="0,8,0,0"/>
           </StackPanel>
@@ -9832,7 +11887,7 @@ $ManagerXaml = @'
       <Button x:Name="GroupPause" Content="Pause" Margin="0,2,8,2"/>
       <Button x:Name="GroupPlay" Content="Resume" Margin="0,2,8,2"/>
       <Button x:Name="GroupTop" Content="Move to the front" Margin="0,2,8,2"/>
-      <Button x:Name="GroupRemove" Content="Remove" Margin="0,2,8,2" ToolTip="Takes them out of the queue. What was fetched stays on the drive."/>
+      <Button x:Name="GroupRemove" Content="Remove" Margin="0,2,8,2" ToolTip="Takes them out of the queue. It asks whether to delete what was fetched as well."/>
     </WrapPanel>
     <ScrollViewer x:Name="RowScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <StackPanel x:Name="Rows"/>
@@ -9936,7 +11991,7 @@ function New-RowButton([string]$Text, [string]$Label, [string]$Name, [string]$Ac
     $b.Content = $Text; $b.ToolTip = $Label; $b.Tag = @($Name, $Action)
     $b.Margin = [System.Windows.Thickness]::new(6, 0, 0, 0); $b.MinWidth = 34
     [System.Windows.Automation.AutomationProperties]::SetName($b, "$Label, $Name")
-    $b.Add_Click({ $name, $action = $this.Tag; Invoke-QueueAction $action $name; Update-Manager })
+    $b.Add_Click({ $name, $action = $this.Tag; if ($action -eq 'remove') { Invoke-ManagerTool { Invoke-Remove @($name) $false } } else { Invoke-QueueAction $action $name }; Update-Manager })
     return $b
 }
 
@@ -9992,25 +12047,44 @@ $script:PartsOpen = [System.Collections.Generic.HashSet[string]]::new(); $script
 function Switch-Parts { $script:PartsAll = -not $script:PartsAll; $script:PartsOpen.Clear(); if ($script:PartsAll) { foreach ($i in $script:Items) { $null = $script:PartsOpen.Add($i.Name) } }; $script:PartsAt = [DateTime]::MinValue; Update-Manager }
 function Invoke-ManagerTool([scriptblock]$Do) { try { $t = & $Do; if ($t) { Add-Log "$t" } } catch { Show-Message $_.Exception.Message }; Update-Manager }
 
+# Puts the rows into this order and touches only those that are new, gone or in another place.
+function Set-RowOrder($Children, $Want) {
+    $same = [System.Collections.Generic.ReferenceEqualityComparer]::Instance
+    $keep = [System.Collections.Generic.HashSet[object]]::new([object[]]@($Want), $same); $here = [System.Collections.Generic.HashSet[object]]::new($same)
+    for ($i = $Children.Count - 1; $i -ge 0; $i--) { if ($keep.Contains($Children[$i])) { $null = $here.Add($Children[$i]) } else { $Children.RemoveAt($i) } }
+    for ($i = 0; $i -lt $Want.Count; $i++) {
+        $w = $Want[$i]
+        if ($i -lt $Children.Count -and [object]::ReferenceEquals($Children[$i], $w)) { continue }
+        # The one in between has moved away: take it out here, it comes back at its own place.
+        if ($i + 1 -lt $Children.Count -and [object]::ReferenceEquals($Children[$i + 1], $w)) { $null = $here.Remove($Children[$i]); $Children.RemoveAt($i); continue }
+        if ($here.Contains($w)) { $Children.Remove($w) } else { $null = $here.Add($w) }
+        $Children.Insert($i, $w)
+    }
+}
+$script:LastView = @()
 # Refreshes the numbers. Rows are only rebuilt when the list itself changed, so buttons keep the keyboard focus.
 function Update-Manager {
-    $view = @(Get-QueueView)
+    $view = @(Get-QueueView); $script:LastView = $view
     $script:UI.ManagerButton.Content = if ($view.Count) { "Download manager ($($view.Count))" } else { 'Download manager' }
     $script:UI.PauseButton.Content = if ($script:Going) { 'Pause All (P)' } else { 'Continue All (P)' }
     if (-not $script:Manager -or -not $script:Manager.IsVisible -or $script:RowDrag) { return }    # not under your hand while you drag
     $ui = $script:ManagerUI
-    $view = @($view | Where-Object { $_.State -in 'active', 'pausing' }) + @($view | Where-Object { $_.State -eq 'finishing' }) + @($view | Where-Object { $_.State -notin 'active', 'pausing', 'finishing' })
-    $down = @($view | Where-Object { $_.State -ne 'packing' })
-    $done = [double]($down | Measure-Object Done -Sum).Sum
-    $total = [double]($down | Measure-Object Total -Sum).Sum
-    $rate = [double]($down | Measure-Object Rate -Sum).Sum
+    # One pass, because this runs every second for the whole queue.
+    $runs = [System.Collections.Generic.List[object]]::new(); $ends = [System.Collections.Generic.List[object]]::new(); $rests = [System.Collections.Generic.List[object]]::new()
+    $done = 0.0; $total = 0.0; $rate = 0.0; $packs = 0
+    foreach ($v in $view) {
+        if ($v.State -in 'active', 'pausing') { $runs.Add($v) } elseif ($v.State -eq 'finishing') { $ends.Add($v) } else { $rests.Add($v) }
+        if ($v.State -eq 'packing') { $packs++ } else { $done += $v.Done; $total += $v.Total; $rate += $v.Rate }
+    }
+    $view = @($runs) + @($ends) + @($rests)
+    $queued = $view.Count - $packs
     $ui.AllButton.Content = if ($script:Going) { 'Pause all' } else { 'Start all' }
-    $ui.AllButton.IsEnabled = [bool]$down.Count
+    $ui.AllButton.IsEnabled = [bool]$queued
     $rest = Get-RestAction
     $ui.RestButton.Content = if ($rest -eq 'playrest') { 'Continue the rest' } else { 'Pause the rest' }
     $ui.RestButton.IsEnabled = [bool]$rest
     $ui.TotalText.Text = if (-not $view.Count) { 'The queue is empty. Tick something in the list and press Download Selected.' } else {
-        $text = "$(@($down | Where-Object { $_.State -in 'active', 'pausing' }).Count) running, $(if ($n = @($down | Where-Object { $_.State -eq 'finishing' }).Count) { "$n finishing, " })$(@($down | Where-Object { $_.State -notin 'active', 'pausing', 'finishing' }).Count) in the queue.  $(Format-Size ([long]$done)) of $(Format-Size ([long]$total))"
+        $text = "$($runs.Count) running, $(if ($ends.Count) { "$($ends.Count) finishing, " })$($rests.Count - $packs) in the queue.  $(Format-Size ([long]$done)) of $(Format-Size ([long]$total))"
         if ($rate -gt 0) { $text += ",  $(Format-Size ([long]$rate))/s,  $(Format-Left (($total - $done) / $rate))" }
         $lines = @(Get-NetLines); if ($lines.Count) { $text += "  $($lines -join ' ')" }
         $peek = Get-PeekText (Get-PeekView $view); if ($peek) { $text += "  $peek" }
@@ -10019,39 +12093,46 @@ function Update-Manager {
     $ui.EstButton.Content = if ($script:PeekAll) { "Stop the test ($($script:PeekDone) of $($script:PeekAll))" } else { 'Estimate speeds' }
     $ui.SizeButton.Content = "Sort by size: $(if ($script:SizeDown) { 'largest' } else { 'smallest' }) first"
     $ui.FilesButton.Content = if ($script:PartsAll) { 'Hide all files' } else { 'Show all files' }
-    foreach ($b in 'EstButton', 'SizeButton', 'FastButton', 'FilesButton') { $ui[$b].IsEnabled = [bool]$down.Count }
+    foreach ($b in 'EstButton', 'SizeButton', 'FastButton', 'FilesButton') { $ui[$b].IsEnabled = [bool]$queued }
     $partsDue = ([DateTime]::UtcNow - $script:PartsAt).TotalSeconds -ge 2; if ($partsDue) { $script:PartsAt = [DateTime]::UtcNow }
     $ui.TotalBar.Value = if ($total -gt 0) { 100 * $done / $total } else { 0 }
     $over = @($script:Finished | Select-Object -First 12)
-    $order = (@($view | ForEach-Object { "$($_.Name)|$($_.State -eq 'packing')" }) + @($over | ForEach-Object { "done $($_.Name) $($_.At)" })) -join "`n"
+    $order = @(foreach ($v in $view) { if ($v.State -eq 'packing') { "$($v.Name)|packing" } else { $v.Name } }; foreach ($f in $over) { "done $($f.Name) $($f.At)" }) -join "`n"
     if ($order -ne $script:ManagerOrder) {
         $script:ManagerOrder = $order
-        $ui.Rows.Children.Clear()
-        $script:ManagerRows = @{}
-        foreach ($v in $view) { $row = New-ManagerRow $v; $script:ManagerRows[$v.Name] = $row; $null = $ui.Rows.Children.Add($row.Box) }
+        # Rows that are there already are kept and only change place: making hundreds of new ones takes seconds.
+        $old = $script:ManagerRows; $script:ManagerRows = @{}; $want = [System.Collections.Generic.List[object]]::new()
+        foreach ($v in $view) {
+            $row = $old[$v.Name]; $pack = $v.State -eq 'packing'
+            if (-not $row -or $row.Pack -ne $pack) { $row = New-ManagerRow $v; $row.Pack = $pack; $row.Last = $null }
+            $script:ManagerRows[$v.Name] = $row; $want.Add($row.Box)
+        }
         if ($over.Count) {
             $head = New-Text 'Finished in this session' '' 13.5; $head.FontWeight = 'SemiBold'; $head.Margin = [System.Windows.Thickness]::new(0, 8, 0, 6)
-            $null = $ui.Rows.Children.Add($head)
+            $want.Add($head)
             foreach ($f in $over) {
                 $line = [System.Windows.Controls.StackPanel]::new(); $line.Margin = [System.Windows.Thickness]::new(0, 0, 6, 4)
                 $null = $line.Children.Add((New-Text "$($f.At.ToString('HH:mm'))  $($f.Name)$(if ($f.Result -ne 'ok') { ' (skipped)' } elseif ($f.Size) { ", $(Format-Size $f.Size)" })" 'Muted'))
                 if ($f.Result -eq 'ok') { Add-RowMenu $line $f.Name; $line.ToolTip = 'Right click to move it' }
-                $null = $ui.Rows.Children.Add($line)
+                $want.Add($line)
             }
         }
+        Set-RowOrder $ui.Rows.Children $want
     }
     foreach ($v in $view) {
         $row = $script:ManagerRows[$v.Name]
+        $open = $script:PartsOpen.Contains($v.Name); $tight = $script:NoRoom.Contains($v.Name)
+        if ([object]::ReferenceEquals($row.Last, $v) -and $row.Tight -eq $tight -and $row.Open -eq $open -and (-not $open -or $row.PartsDone)) { continue }    # nothing new about this one
+        $row.Last = $v; $row.Tight = $tight; $row.Open = $open
         $on = $v.State -in 'active', 'finishing', 'waiting', 'next'
         $row.Toggle.Content = if ($on) { [string][char]0x23F8 } else { [string][char]0x25B6 }
         $row.Toggle.Tag = @($v.Name, $(if ($on) { 'pause' } else { 'play' }))
         $row.Toggle.ToolTip = if ($on) { 'Pause this download' } else { 'Continue this download' }
         $row.Toggle.IsEnabled = $v.State -ne 'pausing'
         if ($row.Grip) { $row.Grip.Visibility = $row.Top.Visibility = if ($v.State -in 'active', 'finishing', 'pausing') { 'Collapsed' } else { 'Visible' } }    # only what waits has a place
-        $row.State.Text = "$(if ($script:NoRoom.Contains($v.Name)) { 'Will not fit on the drive. ' })$(if ($v.State -eq 'finishing' -and $v.Note) { $v.Note } else { "$($StateWords[$v.State])$(if ($v.Note -like 'was slow*') { ", $($v.Note)" })" })$(if ($v.Dest) { ". Goes to $($v.Dest)" })"
+        $row.State.Text = "$(if ($tight) { 'Will not fit on the drive. ' })$(if ($v.State -eq 'finishing' -and $v.Note) { $v.Note } else { "$($StateWords[$v.State])$(if ($v.Note -like 'was slow*') { ", $($v.Note)" })" })$(if ($v.Dest) { ". Goes to $($v.Dest)" })"
         $row.Bar.Value = Get-Percent $v
         $row.Numbers.Text = Get-ViewText $v
-        $open = $script:PartsOpen.Contains($v.Name)
         $row.More.Content = if ($open) { 'Hide files' } elseif ($v.Count) { "Show files ($($v.Count))" } else { 'Show files' }
         $row.Scroll.Visibility = if ($open) { 'Visible' } else { 'Collapsed' }
         if ($open -and ($partsDue -or -not $row.Parts.Text)) { if (-not $row.PartsDone -or $v.State -in 'active', 'finishing', 'pausing') { $p = Get-ItemFiles $v.Name; $row.PartsDone = [bool]$p.known; $t = Get-PartsText $p; if ($row.Parts.Text -ne $t) { $row.Parts.Text = $t } } }
@@ -10296,6 +12377,8 @@ function Update-ProxyText {
     $script:UI.ProxyText.Text = if (-not $script:Proxy) { 'No proxy: sites see your own address.' } elseif (Test-ProxyReady) { "Sites see $($script:Proxy -replace '//[^@/]+@', '//')" } else { 'The proxy needs its login again.' }
 }
 
+# A click on a card shows the new number at once. The boxes of the categories and the room on the drives follow with the clock.
+$script:CountDue = $false
 function Get-CheckedModels {
     foreach ($card in $script:Cards) { if ($card.IsChecked) { $ByNo[[int]$card.Tag] } }
 }
@@ -10337,7 +12420,7 @@ $script:Bulk = $false
 
 # Red when something will not fit, otherwise quiet
 function Show-Room([switch]$Now) {
-    if (-not $Now -and $script:RoomAt -and ([DateTime]::UtcNow - $script:RoomAt).TotalSeconds -lt 5) { return }
+    if (-not $Now -and $script:RoomAt -and ([DateTime]::UtcNow - $script:RoomAt).TotalSeconds -lt 15) { return }    # sooner when the queue changes
     $script:RoomAt = [DateTime]::UtcNow
     $ticked = @(Get-CheckedModels)
     $room = Get-Room $ticked
@@ -10356,12 +12439,11 @@ $script:NoRoom = [System.Collections.Generic.HashSet[string]]::new()
 
 function Update-Count {
     if ($script:Bulk) { return }
-    Update-GroupBoxes
     $checked = @(Get-CheckedModels)
     $gb = 0.0
     foreach ($m in $checked) { if ($m.GB -ne '-') { $gb += [double]$m.GB } }
     $script:UI.CountText.Text = 'Selected: {0}  (about {1:N1} GB)' -f $checked.Count, $gb
-    Show-Room -Now
+    $script:CountDue = $true
 }
 
 function Update-View {
@@ -10457,6 +12539,7 @@ function Set-GroupOpen($Header, [bool]$Open) {
 }
 
 # DONE / PARTIAL labels on the cards
+$script:MarkState = @{}    # what each card shows now, so that only cards that changed are painted
 function Update-Marks {
     Update-HaveInfo
     $script:Have = @{}
@@ -10466,9 +12549,13 @@ function Update-Marks {
         $label = $script:Marks[[int]$card.Tag]
         $name = $ByNo[[int]$card.Tag].Name
         $sign = $script:Signs[[int]$card.Tag]
+        $here = $script:Have[$name]; $flag = Get-Flag $ByNo[[int]$card.Tag]
+        $now = "$here|$($script:Queued.Contains($name))|$($script:Away[$name])|$($flag.state)$(if ($here) { "|$($script:HaveInfo[$name].Packed)|$([bool]$script:Copies[$name])" })"
+        $was = $script:MarkState[[int]$card.Tag]
+        if ($was -and $was.Text -eq $now -and [object]::ReferenceEquals($was.Label, $label)) { continue }
+        $script:MarkState[[int]$card.Tag] = @{ Text = $now; Label = $label }
         $look = if ("$($script:Have[$name])" -eq 'complete') { @([char]0x2713, 'Good', 'You have this one') } elseif ($script:Queued.Contains($name)) { @([char]0x2193, 'Accent', 'In the download manager') } elseif ($script:Have.ContainsKey($name)) { @([char]0x2026, 'Warn', 'Part downloaded') } elseif ($script:Away[$name]) { @([char]0x2713, 'Muted', 'On a drive that is not connected') } else { $null }
         if ($look) { $sign.Child.Text = "$($look[0])"; $sign.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, $look[1]); $sign.ToolTip = $look[2]; $sign.Visibility = 'Visible' } else { $sign.Visibility = 'Collapsed' }
-        $flag = Get-Flag $ByNo[[int]$card.Tag]
         if (-not $script:Have.ContainsKey($name)) {
             if ($script:Away[$name]) { $label.Text = "ON $($script:Away[$name]), NOT CONNECTED".ToUpper(); $label.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Muted'); $label.Visibility = 'Visible'; continue }
             if (-not $flag) { $label.Visibility = 'Collapsed'; continue }
@@ -10546,7 +12633,7 @@ function Update-Cards {
     foreach ($card in $script:Cards) {
         $m = $ByNo[[int]$card.Tag]
         $script:Details[$m.No].Text = Get-DetailText $m
-        $card.ToolTip = Get-CardTip $m
+        Set-CardTip $card
         Set-CardColor $card $script:Titles[$m.No] $m
     }
     Set-Order
@@ -10670,7 +12757,7 @@ function New-CardGroup([string]$categoryName) {
         $card.Style = $script:Window.FindResource('ModelCard')
         $card.Content = $row
         $card.Tag = $m.No
-        $card.ToolTip = Get-CardTip $m
+        Set-CardTip $card
         Set-CardColor $card $title $m
         [System.Windows.Automation.AutomationProperties]::SetName($card, $m.Name)
         $card.Add_Checked({ Update-Count })
@@ -10843,6 +12930,8 @@ function Show-Window {
 
     $script:UI.FolderButton.Add_Click({ Show-Folders })
     $script:UI.TreeButton.Add_Click({ Show-Tree })
+    $script:UI.TempButton.Add_Click({ Show-Temp })
+    $script:UI.LlamaButton.Add_Click({ Show-Llama })
     $script:UI.OpenButton.Add_Click({ Invoke-Item -LiteralPath $script:Root })
     $script:UI.TokenButton.Add_Click({
             $typed = Show-InputDialog 'Paste your Hugging Face token. It is kept in memory only, never saved.' $true
@@ -10901,6 +12990,8 @@ function Show-Window {
                     'M' { Invoke-Button 'SumButton' }
                     'K' { Invoke-Button 'ArchiveButton' }
                     'B' { Invoke-Button 'TreeButton' }
+                    'X' { Show-Temp }
+                    'J' { Show-Llama }
                     'N' { Invoke-Button 'LinkButton' }
                     'W' { Invoke-Button 'RemoteButton' }
                     'G' { Invoke-Button 'HwButton' }
@@ -10924,7 +13015,7 @@ function Show-Window {
     $timer.Interval = [TimeSpan]::FromMilliseconds(200)
     $timer.Add_Tick({
             if ($script:Asking) { return }    # a question is on screen
-            $script:Asking = $true
+            $script:Asking = $true; $clock = [System.Diagnostics.Stopwatch]::StartNew(); $script:TickAsked = $false; $part = 'log'
             try {
                 Read-LogQueue
                 if ($script:Job) {
@@ -10932,37 +13023,47 @@ function Show-Window {
                     $script:UI.Progress.Value = $script:Shared.Percent
                     if ($script:Job.Handle.IsCompleted) { Complete-Job }
                 }
-                if (Update-Slots) { Update-Marks; $script:RoomAt = $null; Update-Manager }
-                if (Get-PendingAsk) { Resolve-Ask }
+                $part = 'queue'
+                if (Update-Slots) { $part = 'marks'; Update-Marks; $script:RoomAt = $null; $part = 'manager'; Update-Manager }
+                if ($script:CountDue) { $script:CountDue = $false; Update-GroupBoxes; Show-Room -Now }
+                if (Get-PendingAsk) { $script:TickAsked = $true; Resolve-Ask }
+                $part = 'other'
                 if ($script:LinkMine -and $script:LinkView -and $script:LinkView.state -ne 'busy') { Show-LinkChoice }
                 if ($script:SyncWindow) { $script:SyncWindow = $false; Sync-Window }
                 $script:TickNo++
                 if ($script:TickNo % 5 -eq 0) {    # once a second
                     if (Test-ShowAsked) { if ($script:Window.WindowState -eq 'Minimized') { $script:Window.WindowState = 'Normal' }; $null = $script:Window.Activate() }
                     Update-OptNow
-                    Show-Room
-                    Update-Manager
-                    Update-MeterPanel
+                    $part = 'room'; Show-Room
+                    $part = 'manager'; Update-Manager
+                    $part = 'refresh'; Update-MeterPanel
                     if (Update-Keeper) { Update-Marks }
+                    Update-TempNews
+                    Update-LlamaNews
+                    Update-OpenTip
                     Update-Alerts
                     if (Update-Refresher) { $script:ListVersion++; $script:SeenVersion = $script:ListVersion; Add-LinkCards; Add-FoundCards; Add-TrendCards; Update-Cards; Set-Order; Update-Marks; Update-View }
                     $script:UI.RefreshText.Text = if ($script:Refresher -and $script:Refresher.Shared.Status) { "$($script:Refresher.Shared.Status)" } else { Get-RefreshText }
                     if (-not $script:Job -and $script:Slots.Count) {
-                        $v = Get-QueueView | Where-Object { $_.State -in 'active', 'pausing', 'finishing' } | Sort-Object { $_.State -eq 'finishing' } | Select-Object -First 1
+                        $v = $script:LastView | Where-Object { $_.State -in 'active', 'pausing', 'finishing' } | Sort-Object { $_.State -eq 'finishing' } | Select-Object -First 1
                         if ($v) { $script:UI.StatusText.Text = "$($v.Name)   $(Get-ViewText $v)"; $script:UI.Progress.Value = Get-Percent $v }
                     }
                 }
             }
             catch { Add-Log "WARNING: $($_.Exception.Message)" }
-            finally { $script:Asking = $false }
+            finally {
+                $script:Asking = $false
+                # While this runs the window cannot answer a click. When that takes long, it is noted where, at most once in five minutes.
+                if ($clock.ElapsedMilliseconds -gt 700 -and -not $script:TickAsked -and ([DateTime]::UtcNow - $script:SlowTickAt).TotalMinutes -ge 5) { $script:SlowTickAt = [DateTime]::UtcNow; Write-Start "The window was busy for $([math]::Round($clock.Elapsed.TotalSeconds, 1)) seconds ($part), with $($script:Items.Count) in the queue." }
+            }
         })
-    $script:TickNo = 0
+    $script:TickNo = 0; $script:SlowTickAt = [DateTime]::MinValue
     $timer.Start()
     $script:RemoteTimer = [System.Windows.Threading.DispatcherTimer]::new()
     $script:RemoteTimer.Interval = [TimeSpan]::FromMilliseconds(100)
     $script:RemoteTimer.Add_Tick({ try { Update-WindowRemote } catch { Add-Log "WARNING: $($_.Exception.Message)" } })
     $script:RemoteTimer.Start()
-    $script:Window.Add_ContentRendered({ if (-not $script:Shown) { $script:Shown = $true; Write-Start 'Ready. Keep this black window open.'; if ($script:Going) { Show-Manager }; if ($script:FoldersDue) { Show-Folders } } })
+    $script:Window.Add_ContentRendered({ if (-not $script:Shown) { $script:Shown = $true; Write-Start 'Ready. Keep this black window open.'; if ($script:Going) { Show-Manager }; if ($script:FoldersDue) { Show-Folders }; if ($script:TempDue) { try { Show-Temp -Ask } catch { Add-Log "WARNING: $($_.Exception.Message)" } } } })
 
     $script:Window.Add_Closing({
             Write-Start 'Closing. It stops the downloads first, which can take half a minute.'
@@ -11205,7 +13306,8 @@ function Get-WebState([long]$Since) {
         remote = [ordered]@{ on = $script:RemoteOn; state = $script:Remote.State; you = $script:Caller; name = "$($script:Phone.name)"; push = [bool]$script:Phone.sub }
         queue = $queueNow; peek = $peek; finished = @($script:Finished | Select-Object -First 12 | ForEach-Object { @{ name = $_.Name; size = $_.Size; result = $_.Result; at = $_.At.ToString('HH:mm') } })
         check = $script:LastCheck; listed = $script:LastListed
-        tree = @{ no = $script:TreeNo; note = $script:TreeNote }; foldersDue = $script:FoldersDue; temp = $script:Temp; roots = @(Get-Roots)
+        llama = (Get-LlamaState)
+        tree = @{ no = $script:TreeNo; note = $script:TreeNote }; foldersDue = $script:FoldersDue; tempDue = $script:TempDue; tempGone = @($script:TempGone | ForEach-Object { $_.Name }); tempNote = @{ no = $script:TempNo; text = $script:TempNote; busy = @($script:TempJobs | Where-Object { -not $_.Quiet }).Count }; temp = $script:Temp; roots = @(Get-Roots)
         away = $script:Away; copies = @($script:Copies.Keys); keeper = $(if ($script:Keeper) { "$($script:Keeper.Shared.Status)" } else { '' })
         have = $have; log = $lines; logNext = $script:LogStart + $script:WebLog.Count
         trend = $(if ($script:Trend) { @{ date = "$($script:Trend.date)"; ollama = @($script:Trend.ollama) } } else { $null }); stats = $script:StatsDate; token = [bool]$script:Shared.Token; proxy = $script:Proxy -replace '//[^@/]+@', '//'; proxyReady = Test-ProxyReady
@@ -11248,6 +13350,8 @@ function Invoke-WebAction($In) {
         'foldersok' { $script:FoldersDue = $false; return '' }
         'dest' { return (Set-ItemDest "$($In.name)" "$($In.value)") }
         { $_ -in 'organize', 'flatten' } { return (Start-Organize $op ([bool]$In.own) ([bool]$In.new)) }
+        'llama' { $null = Request-Llama "$($In.act)"; return '' }
+        'temp' { return (Invoke-TempAction "$($In.act)" $In) }
         'opendest' { $f = Find-ModelFolder "$($In.name)"; if (-not $f) { throw 'Nothing is there yet.' }; Invoke-Item -LiteralPath $f; return '' }
         'archive' { return (Invoke-ArchiveAction "$($In.act)" "$($In.value)" $names) }
         'stopjob' { if ($script:Job) { $script:Shared.Pause = $true }; return '' }
@@ -11335,6 +13439,9 @@ function Invoke-WebRequestHandler($Client, [string]$Key, [int]$WebPort) {
         if ($request.Method -eq 'GET' -and $path -eq '/api/state') { $since = 0L; if ($query -match '^since=(\d{1,15})$') { $since = [long]$Matches[1] }; Send-Json $Client (Get-WebState $since); return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/folders') { Send-Json $Client (Get-FolderChoices); return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/organize') { Send-Json $Client (Get-TreeView); return }
+        if ($request.Method -eq 'POST' -and $path -eq '/api/about') { $m = $ByNo[[int](($request.Body | ConvertFrom-Json).no)]; if (-not $m) { throw 'That entry is not in the list any more.' }; Send-Json $Client (Get-AboutView $m); return }
+        if ($request.Method -eq 'POST' -and $path -eq '/api/llama') { $v = Get-LlamaView; $v.text = Get-LlamaText $v; Send-Json $Client $v; return }
+        if ($request.Method -eq 'POST' -and $path -eq '/api/temp') { $in = $request.Body | ConvertFrom-Json; Send-Json $Client $(if ($in.name) { Get-TempFolder "$($in.temp)" "$($in.name)" "$($in.sub)" } else { Get-TempView }); return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/archive') { Send-Json $Client (Get-ArchiveView); return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/files') { Send-Json $Client @{ downloads = @(Get-CheckFiles) }; return }
         if ($request.Method -eq 'GET' -and $path -eq '/api/options') { Send-Json $Client (Get-OptionsView); return }
@@ -11493,6 +13600,15 @@ if ($Refresh) {
     return
 }
 
+if ($Llama) {
+    $config = Read-Config; Use-Config $config
+    $script:Root = if ($Root) { $Root } elseif ($config.Root) { "$($config.Root)" } else { Join-Path $HOME 'AI-Models' }
+    $script:Shared = New-Shared
+    if (-not [IO.Directory]::Exists($script:Root)) { Write-Warning "Your download folder $($script:Root) is not there right now. Nothing was changed."; exit 1 }
+    try { Invoke-LlamaCommand $Llama } catch { Write-Warning $_.Exception.Message; exit 1 }
+    return
+}
+
 # Lost if the elevated copy closes at once, so keep its window open long enough to read what went wrong.
 if ($Elevated) { trap { Write-Warning "$($_.Exception.Message)"; Write-Warning "$($_.ScriptStackTrace)"; $null = Microsoft.PowerShell.Utility\Read-Host 'Press Enter to close'; break } }
 if ($IsWindows -and -not $NoAdmin -and -not $Elevated -and -not (Test-Admin)) { Write-Start 'Asking Windows for administrator rights. Look for its question, it can be behind other windows.'; if (Start-Elevated) { Write-Start 'It goes on in a new window.'; return } }
@@ -11539,6 +13655,8 @@ if ($useWindow -or $Web) {
         if ($script:StartState -eq 'other') { Write-Start 'The other copy could not be closed. Restart Windows, then open it again.'; Start-Sleep 8; return }
     }
     $script:FoldersDue = $script:AskFolders -or [bool]$script:LostRoot
+    if (@(Get-Temps).Count) { Write-Start "Looking through the temporary folder $(@(Get-Temps) -join ', ')." }
+    try { $look = Start-TempLook; if ($look) { Write-Start $look; $script:Shared.Log.Enqueue($look) } } catch { Write-Start "It could not be looked through: $($_.Exception.Message)" }
     if ($script:LostRoot) { $script:Shared.Log.Enqueue("WARNING: Your folder $($script:LostRoot) is not available, so nothing continues by itself. Using $($script:Root) for now. Network drives need their full \\server\share name in administrator mode.") }
     elseif ($script:StartState -eq 'crashed' -or $Recover) {
         $script:Going = $true

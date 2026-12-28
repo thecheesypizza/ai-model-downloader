@@ -14,7 +14,8 @@ $script = Join-Path $PSScriptRoot 'Get-AIModels.ps1'
 $page = Join-Path $PSScriptRoot 'AI-Model-List.html'
 
 # 1. app.ps1 holds one line that says #EXTRA#. The other parts go there, in this order.
-$extra = -join @(foreach ($p in 'extra', 'net', 'peek', 'queue', 'folders', 'tree', 'arcwin', 'foldwin', 'treewin', 'groupwin', 'menuwin', 'optwin', 'remote', 'remotewin') { [IO.File]::ReadAllText((Join-Path $src "$p.ps1")).Replace("`r`n", "`n") })
+$extra = -join @(foreach ($p in 'extra', 'net', 'peek', 'queue', 'folders', 'tree', 'temp', 'about', 'llama', 'arcwin', 'foldwin', 'treewin', 'tempwin', 'aboutwin', 'llamawin', 'groupwin', 'menuwin', 'optwin', 'remote', 'remotewin') { [IO.File]::ReadAllText((Join-Path $src "$p.ps1")).Replace("`r`n", "`n") })
+foreach ($p in 'models', 'other') { $extra = $extra.Replace("#ABOUT-$($p.ToUpper())#", [IO.File]::ReadAllText((Join-Path $src "about-$p.txt")).Replace("`r`n", "`n").TrimEnd("`n")) }    # the descriptions
 $app = [IO.File]::ReadAllText((Join-Path $src 'app.ps1')).Replace("`r`n", "`n")
 if (-not $app.Contains("#EXTRA#`n")) { throw 'src/app.ps1 has no #EXTRA# line.' }
 [IO.File]::WriteAllText($script, $app.Replace("#EXTRA#`n", $extra))
@@ -29,7 +30,8 @@ $make = {
     Set-Variable -Name HOME -Value $Empty -Force
     . $Script -Engine
     $script:Hw = $null
-    $data = [ordered]@{ date = $script:StatsDate; models = @($Models | Where-Object { $_.No -lt 5000 } | ForEach-Object { Get-WebModel $_ }); sites = $TrendSites; help = @{ keys = $Shortcuts; steps = $Steps; faq = $Faq } }
+    $data = [ordered]@{ date = $script:StatsDate; models = @($Models | Where-Object { $_.No -lt 5000 } | ForEach-Object { Get-WebModel $_ }); sites = $TrendSites; help = @{ keys = $Shortcuts; steps = $Steps; faq = $Faq }; about = @{ texts = @(); of = @{} } }
+    $at = @{}; foreach ($m in $Models) { if ($m.No -ge 5000) { continue }; $t = Get-WhatText $m; if (-not $at.ContainsKey($t)) { $at[$t] = $data.about.texts.Count; $data.about.texts += $t }; $data.about.of["$($m.No)"] = $at[$t] }
     $json = (ConvertTo-Json -InputObject $data -Depth 6 -Compress).Replace('<', '\u003c')
     [IO.File]::WriteAllText($Out, [IO.File]::ReadAllText($Source).Replace("`r`n", "`n").Replace('__DATA__', $json))
     "AI-Model-List.html   $([math]::Round((Get-Item $Out).Length / 1KB)) KB, $($data.models.Count) entries"

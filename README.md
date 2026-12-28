@@ -43,6 +43,8 @@ Tick what you want, press **Download selected**, and walk away. It queues, pause
    |---|---|
    | **Start Downloader.cmd** | A desktop window |
    | **Start Web Page.cmd** | The same in your browser, only reachable from your own PC |
+   | **Send Models to llama.cpp.cmd** | Every finished GGUF model shows up in your llama.cpp. Run it on any day |
+   | **Start llama.cpp.cmd** | The same, and it opens the llama.cpp chat page |
 
 4. Choose a folder on a big drive, tick something, press **Download selected**.
 
@@ -92,6 +94,7 @@ The list refreshes itself every 12 hours with what is new and popular. You can s
 - **Will it fit?** Needed and free space, for every drive.
 - **Why is it slow?** One button measures the source, your line and your drive, and tells you which one it is.
 - **Tidy folders.** *Organize into folders* sorts your downloads into Models, Software and Knowledge, with the sections of the list. You see the plan first, and one button puts it all back.
+- **Temporary files.** Look into the folder for unfinished downloads, continue or delete what is in it. The queue always matches what is really there.
 - **Where does it go?** Right-click an item to send it to another folder or drive, even while it runs.
 
 <br clear="right">
@@ -122,6 +125,14 @@ It is off until you switch it on: press **Phone remote** (<kbd>W</kbd>). [How to
 Every model is marked **green** (runs well), **yellow** (slower) or **red** (too big), from your real graphics card, memory and free space.
 
 <p align="center"><img src="docs/images/list-dark.png" alt="The list in the dark theme, cards coloured by how well they run" width="49%"> <img src="docs/images/list-light.png" alt="The same list in the light theme" width="49%"></p>
+
+### It tells you what things are
+
+Point at any item. One box shows its numbers, a second one says in plain words **what it is**, what the version means (GGUF, Q4, abliterated) and **what it needs**, with a ✓ for what you have and a yellow **!** for what is missing.
+
+### Your models in llama.cpp
+
+llama.cpp only looks one folder deep, so it does not find a sorted archive. Press **llama.cpp** (<kbd>J</kbd>): the app gives it a list of every GGUF model you have finished, starts it and opens its chat page. Nothing is moved or copied, the list follows your downloads, and only your own PC can reach it.
 
 ## 🧭 How it works
 
@@ -169,6 +180,8 @@ The same keys work in the window and on the web page. Press <kbd>?</kbd> in the 
 | <kbd>M</kbd> | Verify a file against an MD5 / SHA checksum |
 | <kbd>K</kbd> | Archive tools: planner, drives, health, rules, trials, alerts |
 | <kbd>B</kbd> | Organize my downloads into folders like the list |
+| <kbd>X</kbd> | Temporary files: look inside, delete, or continue |
+| <kbd>J</kbd> | llama.cpp: give it all your models, and start it |
 | <kbd>N</kbd> | Add a download by its link |
 | <kbd>W</kbd> | Phone remote: control the downloads from your phone |
 | <kbd>E</kbd> | Open or close all categories |

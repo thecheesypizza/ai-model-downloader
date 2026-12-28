@@ -1476,3 +1476,257 @@ Describe 'looking at what is there without opening it' {
         Get-ListedLength (Join-Path $script:Root 'nothing') | Should -Be 0
     }
 }
+
+Describe 'temporary files' {
+    BeforeAll {
+        $was = @{ Config = $ConfigPath; Queue = $QueuePath; Temp = $TempPath }
+        $put = {
+            param($at, $name, $status = 'paused', $source = '')
+            $d = Join-Path $at (Get-SafeName $name); $null = [IO.Directory]::CreateDirectory((Join-Path $d 'sub'))
+            [IO.File]::WriteAllText((Join-Path $d 'a.txt'), 'hello'); [IO.File]::WriteAllText((Join-Path $d 'sub/b.bin.partial'), '1234567'); [IO.File]::WriteAllText((Join-Path $d 'sub/b.bin.partial.aria2'), 'xx')
+            Save-Manifest $d ([pscustomobject]@{ name = $name; source = $source; status = $status; updated = ''; downloaded = 12; files = @([pscustomobject]@{ path = 'a.txt'; size = 5; done = $true }, [pscustomobject]@{ path = 'sub/b.bin'; size = 20; done = ($status -eq 'complete') }) })
+            $d
+        }
+        # Runs the clock until the deletions are over
+        $run = { $n = 0; while (($script:TempJobs.Count -or $script:TempWork) -and $n++ -lt 500) { $null = Step-TempJobs; Start-Sleep -Milliseconds 20 }; $script:TempJobs.Count | Should -Be 0 }
+        $saved = { @(([IO.File]::ReadAllText($args[0]) | ConvertFrom-Json).items | ForEach-Object { $_.Name }) }
+        $one = { param($name) @{ temp = $script:Temp; name = (Get-SafeName $name) } }
+    }
+    BeforeEach {
+        $base = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+        $script:Root = Join-Path $base 'main'; $script:Temp = Join-Path $base 'wait'; foreach ($d in $script:Root, $script:Temp) { $null = [IO.Directory]::CreateDirectory($d) }
+        $script:ConfigPath = Join-Path $base 'config.json'; $script:QueuePath = Join-Path $base 'queue.json'; $script:TempPath = Join-Path $base 'temp.json'
+        $ConfigPath = $script:ConfigPath; $QueuePath = $script:QueuePath; $TempPath = $script:TempPath
+        $script:OldTemps = @(); $script:Places = @(); $script:Opt = @{}; $script:Items.Clear(); $script:Slots = @{}; $script:Job = $null; $script:HaveInfo = @{}; $script:Held.Clear(); $script:Ticked.Clear(); $script:PackNames.Clear(); $script:Finished.Clear()
+        $script:TempKnown = $null; $script:TempIgnore = @(); $script:TempDue = $false; $script:TempGone.Clear(); $script:TempJobs.Clear(); $script:TempWork = $null; $script:Shared = New-Shared; $script:Going = $false; $script:QueueCopied = [DateTime]::MinValue
+    }
+    AfterAll { $script:Items.Clear(); $script:Slots = @{}; $script:HaveInfo = @{}; $script:Temp = ''; $script:TempKnown = $null; $script:ConfigPath = $was.Config; $script:QueuePath = $was.Queue; $script:TempPath = $was.Temp }
+
+    It 'tells at the start what does not belong to the queue' {
+        $null = & $put $script:Temp 'Godot'; $null = & $put $script:Temp 'Ghidra'; [IO.File]::WriteAllText((Join-Path $script:Temp 'loose.bin'), 'x'); $null = Add-QueueItem 'Godot' 'paused'
+        Start-TempLook | Should -Be '3 in the temporary folder, 2 of them not in your queue.'
+        $script:TempDue | Should -BeTrue
+        $v = Get-TempView; @($v.items | Where-Object { $_.state -eq 'left' }).name | Sort-Object | Should -Be 'Ghidra', 'loose.bin'
+        $g = $v.items | Where-Object { $_.name -eq 'Godot' }; $g.state | Should -Be 'paused'; $g.can | Should -BeFalse; ($v.items | Where-Object { $_.name -eq 'Ghidra' }).can | Should -BeTrue
+        ($v.items | Where-Object { $_.name -eq 'Ghidra' }).have | Should -Be 12; ($v.items | Where-Object { $_.name -eq 'Ghidra' }).total | Should -Be 25
+    }
+    It 'asks nothing when everything belongs to the queue, or was kept on purpose' {
+        $null = & $put $script:Temp 'Godot'; $null = Add-QueueItem 'Godot' 'paused'; $null = Start-TempLook; $script:TempDue | Should -BeFalse
+        $null = & $put $script:Temp 'Ghidra'; $null = Start-TempLook; $script:TempDue | Should -BeTrue
+        $null = Invoke-TempAction 'keep' @{ items = @(& $one 'Ghidra') }; $script:TempKnown = $null; $script:TempIgnore = @(); $null = Start-TempLook; $script:TempDue | Should -BeFalse
+    }
+    It 'deletes a download and takes it out of every list, also the older copy of the queue' {
+        $null = & $put $script:Temp 'Godot'; $null = Add-QueueItem 'Godot' 'paused'; $null = Add-QueueItem 'Ghidra' 'paused'; $null = Start-TempLook; Save-Queue; [IO.File]::Copy($QueuePath, "$QueuePath.bak", $true); Update-HaveInfo
+        $null = $script:Held.Add('Godot'); $null = $script:Ticked.Add('Godot'); $script:Finished.Add(@{ Name = 'Godot' })
+        @(Find-TempTrace 'Godot' | Select-Object -Unique).Count | Should -Be 3
+        $null = Remove-TempItems @(& $one 'Godot'); & $run
+        [IO.Directory]::GetFileSystemEntries($script:Temp).Count | Should -Be 0
+        Find-TempTrace 'Godot' | Should -BeNullOrEmpty; & $saved $QueuePath | Should -Be 'Ghidra'; & $saved "$QueuePath.bak" | Should -Be 'Ghidra'
+        $script:HaveInfo.ContainsKey('Godot') | Should -BeFalse; $script:TempNote | Should -Match '^Deleted Godot, .+ freed\. Checked: gone'; $script:TempNo | Should -BeGreaterThan 0
+        $script:TempKnown = $null; Read-TempRecord; $script:TempKnown.ContainsKey('Godot') | Should -BeFalse
+    }
+    It 'leaves a finished copy of the same download, and its place in the lists, alone' {
+        $null = & $put $script:Temp 'Godot'; $done = & $put $script:Root 'Godot' 'complete'; $null = Start-TempLook
+        $null = Remove-TempItems @(& $one 'Godot'); & $run; Update-HaveInfo
+        [IO.File]::Exists((Join-Path $done 'a.txt')) | Should -BeTrue; $script:HaveInfo['Godot'].Status | Should -Be 'complete'; $script:TempNote | Should -Match 'Checked: gone'
+    }
+    It 'stops a running download first, and only then deletes' {
+        $d = & $put $script:Temp 'Godot'; $null = Add-QueueItem 'Godot' 'active'; $script:Slots['Godot'] = @{ Shared = New-Shared }
+        $null = Remove-TempItems @(& $one 'Godot'); $script:Slots['Godot'].Shared.Pause | Should -BeTrue; $null = Step-TempJobs; [IO.Directory]::Exists($d) | Should -BeTrue
+        $script:Slots.Remove('Godot'); & $run; [IO.Directory]::Exists($d) | Should -BeFalse; Get-QueueItem 'Godot' | Should -BeNullOrEmpty
+    }
+    It 'keeps what was complete and moved in that very moment' {
+        $d = & $put $script:Temp 'Godot'; $null = Add-QueueItem 'Godot' 'active'; $script:Slots['Godot'] = @{ Shared = New-Shared }; $null = Remove-TempItems @(& $one 'Godot')
+        $to = Join-Path $script:Root 'Godot'; [IO.Directory]::Move($d, $to); $script:Slots.Remove('Godot'); & $run
+        [IO.File]::Exists((Join-Path $to 'a.txt')) | Should -BeTrue; $script:TempNote | Should -Match 'so it was kept'
+        $script:Slots['Ghidra'] = @{ Shared = New-Shared }; $script:Slots['Ghidra'].Shared.Moving = $true; $null = & $put $script:Temp 'Ghidra'; { Remove-TempItems @(& $one 'Ghidra') } | Should -Throw '*so it stays*'
+    }
+    It 'says so when another program holds the files, and loses nothing' {
+        $d = & $put $script:Temp 'Godot'; $null = Add-QueueItem 'Godot' 'paused'; $lock = Lock-Folder $d
+        try { $null = Remove-TempItems @(& $one 'Godot'); & $run } finally { $lock.Dispose() }
+        [IO.File]::Exists((Join-Path $d 'a.txt')) | Should -BeTrue; $script:TempNote | Should -Match 'could not be deleted.*using it'
+        $null = Remove-TempItems @(& $one 'Godot'); & $run; [IO.Directory]::Exists($d) | Should -BeFalse
+    }
+    It 'refuses every name that leads out of the temporary folder' {
+        $null = & $put $script:Temp 'Godot'; $mine = & $put $script:Root 'Ghidra' 'complete'
+        foreach ($n in '', '.', '..', '../main', 'a/b', 'a\b', 'C:', '_deleting-1', 'Godot.', 'Godot ') { { Resolve-TempItem $script:Temp $n } | Should -Throw }
+        foreach ($s in '..', '../Ghidra', 'sub/../../x', '/etc', './a.txt', 'a:b') { { Resolve-TempItem $script:Temp 'Godot' $s } | Should -Throw }
+        { Resolve-TempItem $script:Root 'Ghidra' } | Should -Throw; { Remove-TempItems @(@{ temp = $script:Root; name = 'Ghidra' }) } | Should -Throw; [IO.Directory]::Exists($mine) | Should -BeTrue
+        $script:Places = @(@{ path = (Join-Path $script:Temp 'inner'); online = $false; role = 'more' }); { Resolve-TempItem $script:Temp 'inner' } | Should -Throw '*finished downloads*'
+    }
+    It 'deletes a link, never what it leads to' -Skip:$IsWindows {
+        $mine = & $put $script:Root 'Ghidra' 'complete'; $null = & $put $script:Temp 'Godot'
+        $null = New-Item -ItemType SymbolicLink -Path (Join-Path $script:Temp 'way') -Target $mine; $null = New-Item -ItemType SymbolicLink -Path (Join-Path $script:Temp 'Godot/in') -Target $mine
+        { Resolve-TempItem $script:Temp 'Godot' 'in/a.txt' } | Should -Throw '*link*'
+        $null = Remove-TempItems @(@{ temp = $script:Temp; name = 'way' }, (& $one 'Godot')); & $run
+        [IO.File]::Exists((Join-Path $mine 'a.txt')) | Should -BeTrue; [IO.Directory]::GetFileSystemEntries($script:Temp).Count | Should -Be 0
+    }
+    It 'takes a download off the queue when its files were deleted outside the app, and can put it back' {
+        $d = & $put $script:Temp 'Godot'; $null = Add-QueueItem 'Godot' 'paused'; $null = Add-QueueItem 'Ghidra' 'waiting'; $null = Start-TempLook; $script:TempGone.Count | Should -Be 0
+        Remove-Item $d -Recurse -Force; $script:TempKnown = $null; $null = Start-TempLook
+        $script:TempGone.Name | Should -Be 'Godot'; @($script:Items).Name | Should -Be 'Ghidra'; & $saved $QueuePath | Should -Be 'Ghidra'
+        Close-TempGone $true | Should -Match '^1 back in the queue'; Get-QueueItem 'Godot' | Should -Not -BeNullOrEmpty; $script:TempGone.Count | Should -Be 0; Find-TempGone | Should -BeFalse
+    }
+    It 'never does that while the drive is away, or when the download is somewhere else' {
+        $d = & $put $script:Temp 'Godot'; $null = Add-QueueItem 'Godot' 'paused'; $null = Start-TempLook
+        [IO.Directory]::Move($script:Temp, "$($script:Temp)-away"); Find-TempGone | Should -BeFalse; Get-QueueItem 'Godot' | Should -Not -BeNullOrEmpty
+        [IO.Directory]::Move("$($script:Temp)-away", $script:Temp); [IO.Directory]::Move($d, (Join-Path $script:Root 'Godot')); Find-TempGone | Should -BeFalse; Get-QueueItem 'Godot' | Should -Not -BeNullOrEmpty
+    }
+    It 'shows the files inside, and deletes one with its notes' {
+        $d = & $put $script:Temp 'Godot'; $null = Add-QueueItem 'Godot' 'paused'
+        $in = Get-TempFolder $script:Temp 'Godot' ''; @($in.items.name) | Should -Contain 'sub'; ($in.items | Where-Object { $_.name -eq $ManifestName }).fixed | Should -BeTrue
+        @((Get-TempFolder $script:Temp 'Godot' 'sub').items).name | Should -Be 'b.bin.partial'
+        Remove-TempFiles $script:Temp 'Godot' @('sub/b.bin.partial', 'a.txt') | Should -Match '^2 deleted, .+ freed\. Godot stays in the queue'
+        [IO.Directory]::GetFiles((Join-Path $d 'sub')).Count | Should -Be 0; $m = Read-Manifest $d; @($m.files | Where-Object { $_.done }).Count | Should -Be 0; $m.downloaded | Should -Be 0
+        { Remove-TempFiles $script:Temp 'Godot' @($ManifestName) } | Should -Throw '*record*'; $script:Slots['Godot'] = @{ Shared = New-Shared }; { Remove-TempFiles $script:Temp 'Godot' @('sub') } | Should -Throw 'Pause*'
+    }
+    It 'removes from the queue with or without the files' {
+        $d = & $put $script:Temp 'Godot'; $null = Add-QueueItem 'Godot' 'paused'; $null = Add-QueueItem 'Ghidra' 'paused'; $null = Start-TempLook
+        Test-HasTemp 'Godot' | Should -BeTrue; Test-HasTemp 'Ghidra' | Should -BeFalse
+        Invoke-QueueAction 'remove' 'Godot'; [IO.Directory]::Exists($d) | Should -BeTrue
+        $null = Add-QueueItem 'Godot' 'paused'; $null = Remove-WithFiles @('Godot', 'Ghidra'); & $run; [IO.Directory]::Exists($d) | Should -BeFalse; $script:Items.Count | Should -Be 0
+    }
+    It 'finishes at the next start what was cut off, and never lists it' {
+        $d = & $put $script:Temp 'Godot'; [IO.Directory]::Move($d, (Join-Path $script:Temp '_deleting-abc')); @(Get-TempItems).Count | Should -Be 0
+        $null = Start-TempLook; $script:TempDue | Should -BeFalse; & $run; [IO.Directory]::GetFileSystemEntries($script:Temp).Count | Should -Be 0
+    }
+    It 'puts a leftover back in the queue' {
+        $null = & $put $script:Temp 'Godot'; $null = & $put $script:Temp 'not in any list'
+        Invoke-TempAction 'resume' @{ items = @(& $one 'Godot') } | Should -Match '^1 back in the queue'; Get-QueueItem 'Godot' | Should -Not -BeNullOrEmpty; Test-HasTemp 'Godot' | Should -BeTrue
+        { Invoke-TempAction 'resume' @{ items = @(& $one 'not in any list') } } | Should -Throw
+    }
+}
+
+Describe 'the window stays quick' {
+    BeforeEach {
+        $script:Root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')); $script:Temp = ''; $script:OldTemps = @(); $script:Places = @(); $script:Items.Clear(); $script:Slots = @{}; $script:HaveInfo = @{}; $script:DirCache = @{}; $script:ViewCache = @{}; $script:Peek = @{}; $script:Going = $true; $script:TempKnown = $null
+        foreach ($n in 'Godot', 'Ghidra') { $d = Join-Path $script:Root $n; $null = [IO.Directory]::CreateDirectory($d); [IO.File]::WriteAllText((Join-Path $d 'a'), '12345'); Save-Manifest $d ([pscustomobject]@{ name = $n; status = 'complete'; updated = ''; downloaded = 5; files = @([pscustomobject]@{ path = 'a'; size = 5; done = $true }) }) }
+    }
+    AfterAll { $script:Items.Clear(); $script:HaveInfo = @{}; $script:ViewCache = @{}; $script:DirCache = @{}; $script:Going = $false; $script:Peek = $null }
+    It 'reads the record of a finished download only once, and again when it changed' {
+        @(Get-Downloads).Count | Should -Be 2
+        Mock Read-Manifest { throw 'read again' }
+        @(Get-Downloads | Sort-Object Name).Name | Should -Be 'Ghidra', 'Godot'; Should -Invoke Read-Manifest -Times 0 -Exactly
+        [IO.File]::SetLastWriteTimeUtc((Join-Path $script:Root "Godot/$ManifestName"), [DateTime]::UtcNow.AddMinutes(-9)); { Get-Downloads } | Should -Throw 'read again'
+    }
+    It 'notices a finished download that was deleted, or is not complete any more' {
+        $null = Get-Downloads; Remove-Item (Join-Path $script:Root 'Godot') -Recurse -Force; @(Get-Downloads).Name | Should -Be 'Ghidra'
+        $d = Join-Path $script:Root 'Ghidra'; $m = Read-Manifest $d; $m.status = 'paused'; Save-Manifest $d $m; @(Get-Downloads).Status | Should -Be 'paused'
+    }
+    It 'works out the line of a waiting download again only when something changed' {
+        foreach ($n in 'KoboldCpp', 'llama.cpp', 'ComfyUI') { $null = Add-QueueItem $n }
+        $a = @(Get-QueueView); $a.State | Should -Be 'next', 'waiting', 'waiting'
+        $b = @(Get-QueueView); foreach ($i in 0..2) { [object]::ReferenceEquals($a[$i], $b[$i]) | Should -BeTrue }
+        (Get-QueueItem 'KoboldCpp').State = 'paused'; (Get-QueueItem 'ComfyUI').Dest = '/x'; $script:Peek['llama.cpp'] = @{ Count = 3; Total = 77; Rate = 5.0; At = 'now' }
+        $c = @(Get-QueueView); $c.State | Should -Be 'paused', 'next', 'waiting'; $c[2].Dest | Should -Be '/x'; $c[1].Total | Should -Be 77; $c[1].Est | Should -Be 5
+        $script:HaveInfo['ComfyUI'] = [pscustomobject]@{ Have = 4; Total = 8 }; @(Get-QueueView)[2].Done | Should -Be 4
+        $script:Going = $false; @(Get-QueueView)[1].State | Should -Be 'waiting'
+        (Get-QueueItem 'llama.cpp') | Add-Member -NotePropertyName SlowAt -NotePropertyValue ([DateTime]::UtcNow) -Force; (Get-QueueItem 'llama.cpp') | Add-Member -NotePropertyName SlowRate -NotePropertyValue 5000 -Force; @(Get-QueueView)[1].Note | Should -Match '^was slow'
+    }
+    It 'changes the order of the rows without making or moving the others' {
+        $class = 'using System.Collections.Generic; public class RowList : List<object> { public int Work; public new void RemoveAt(int i) { Work++; base.RemoveAt(i); } public new void Insert(int i, object o) { Work++; base.Insert(i, o); } public new bool Remove(object o) { Work++; return base.Remove(o); } }'
+        if (-not ('RowList' -as [type])) { Add-Type $class }
+        $rows = @(0..9 | ForEach-Object { [pscustomobject]@{ N = $_ } }); $list = [RowList]::new(); foreach ($r in $rows) { $list.Add($r) }
+        $new = [pscustomobject]@{ N = 99 }
+        foreach ($case in @((1..9), 2), @((@(1..9) + 0), 2), @((@(9) + 0..8), 2), @((@(0, 2, 1) + 3..9), 2)) {
+            $list.Clear(); foreach ($r in $rows) { $list.Add($r) }; $list.Work = 0
+            Set-RowOrder $list @($case[0] | ForEach-Object { $rows[$_] }); $list.N | Should -Be $case[0]; $list.Work | Should -BeLessOrEqual $case[1]
+        }
+        Set-RowOrder $list @($new; $rows[5]; $rows[0]); $list.N | Should -Be 99, 5, 0; Set-RowOrder $list @(); $list.Count | Should -Be 0
+    }
+}
+
+Describe 'descriptions of the items' {
+    It 'has a text of its own for every entry of the list' { @($Models | Where-Object { $_.No -lt 5000 -and -not (Get-FamilyText $_) }).Count | Should -Be 0 }
+    It 'names only programs that are in the list, or that have a link' {
+        $all = @($NeedRules | ForEach-Object { $_ | Select-Object -Skip 1 }) + @($NeedModels | ForEach-Object { $_ | Select-Object -Skip 1 }) + $ChatApps + $PaintApps
+        @($all | ForEach-Object { $_ -split '\|' } | Select-Object -Unique | Where-Object { -not (Get-ByName $_) -and -not $NeedLinks[$_] }) | Should -BeNullOrEmpty
+    }
+    It 'says something about a new find that belongs to no known family' {
+        $m = [pscustomobject]@{ No = 9001; Name = 'Zzyzx One'; Source = 'someone/zzyzx-one'; Use = 'Chat'; Kind = 'model'; Files = ''; Category = 'New' }
+        Get-WhatText $m | Should -Be 'A model by someone for chat.'
+    }
+    It 'explains the words in a name' {
+        $lines = @(Get-VersionLines (Get-ByName 'Qwen4-35B abliterated GGUF Q4'))
+        "$lines" | Should -Match 'removed its habit of refusing'; "$lines" | Should -Match 'GGUF: packed'; "$lines" | Should -Match 'Q4: shrunk to about a quarter'
+        "$(@(Get-VersionLines (Get-ByName 'Qwen4-35B-A3B GGUF Q4')))" | Should -Match 'only 3 billion work at a time'
+        @(Get-VersionLines (Get-ByName 'Ghidra')).Count | Should -Be 0
+    }
+    It 'marks what is here, and what still has to be fetched' {
+        $script:Away = @{}; $script:Installed = @{ 'Python 3 for Windows' = $true }; $script:LlamaExe = $null
+        $script:HaveInfo = @{ 'LM Studio' = [pscustomobject]@{ Status = 'complete' }; 'RMBG-2.0 (TRELLIS.2 add-on)' = [pscustomobject]@{ Status = 'paused' } }
+        $chat = @(Get-NeedLines (Get-ByName 'Qwen4-35B-A3B GGUF Q4'))[0]
+        $chat.ok | Should -BeTrue; $chat.items[0].name | Should -Be 'LM Studio'; $chat.items[0].mark | Should -Be 'yes'; @($chat.items | Where-Object mark -eq 'no').Count | Should -Be 0
+        $need = @(Get-NeedLines (Get-ByName 'TRELLIS.2 4B')); $need.Count | Should -Be 1; $need[0].ok | Should -BeFalse
+        @($need[0].items.mark) | Should -Be @('no', 'no', 'yes'); $need[0].items[2].here | Should -Be 'installed'
+        $script:HaveInfo = @{}; @(Get-NeedLines (Get-ByName 'Qwen4-35B-A3B GGUF Q4'))[0].items[0].mark | Should -Be 'no'
+    }
+    It 'takes the first real sentences of a page' {
+        $page = "---`nlicense: mit`n---`n# Big Model`n![logo](x.png) [![badge](b)](c)`n`n| a | b |`n|---|---|`n`n**Big Model** is a [small](http://x) language model that answers questions on a normal laptop. It speaks twelve languages and reads long texts without trouble.`n`n``````python`nprint(1)`n``````"
+        Get-PageLead $page | Should -Be 'Big Model is a small language model that answers questions on a normal laptop. It speaks twelve languages and reads long texts without trouble.'
+        (Get-PageLead ("This is a sentence that is long enough to count as one. " * 20)).Length | Should -BeLessOrEqual 324
+        Get-PageLead '# Only a title' | Should -Be ''
+    }
+    It 'keeps the words of the maker for later' {
+        $AboutPath = Join-Path $TestDrive 'about.json'; $script:MakerText = $null; $script:MakerStamp = ''
+        Import-Maker; $script:MakerText['a/b'] = 'Kept.'; Save-Maker; $script:MakerText = $null; $script:MakerStamp = ''; Import-Maker
+        $script:MakerText['a/b'] | Should -Be 'Kept.'
+    }
+}
+
+Describe 'llama.cpp' {
+    BeforeAll {
+        function New-Gguf([string]$Path, $Pairs) {
+            $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $Path))
+            $ms = [IO.MemoryStream]::new(); $w = [IO.BinaryWriter]::new($ms); $word = { param($t) $b = [Text.Encoding]::UTF8.GetBytes($t); $w.Write([uint64]$b.Length); $w.Write([byte[]]$b) }
+            $w.Write([uint32]0x46554747); $w.Write([uint32]3); $w.Write([uint64]0); $w.Write([uint64]$Pairs.Count)
+            foreach ($k in $Pairs.Keys) { & $word $k; $v = $Pairs[$k]; if ($v -is [string]) { $w.Write([uint32]8); & $word $v } elseif ($v -is [int]) { $w.Write([uint32]4); $w.Write([uint32]$v) } else { $w.Write([uint32]9); $w.Write([uint32]8); $w.Write([uint64]$v.Count); foreach ($x in $v) { & $word $x } } }
+            $w.Flush(); [IO.File]::WriteAllBytes($Path, $ms.ToArray())
+        }
+        function New-Item2([string]$Name, $Files, [bool]$Packed) { $d = Join-Path $LRoot (Get-SafeName $Name); $null = [IO.Directory]::CreateDirectory($d); foreach ($k in $Files.Keys) { New-Gguf (Join-Path $d $k) $Files[$k] }; [pscustomobject]@{ Name = $Name; Status = 'complete'; Folder = $d; Packed = $Packed } }
+        $chat = [ordered]@{ 'general.architecture' = 'qwen3'; 'general.type' = 'model' }
+    }
+    BeforeEach {
+        $LRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N')); $null = [IO.Directory]::CreateDirectory($LRoot)
+        $LlamaIni = Join-Path $LRoot 'list.ini'; $LlamaPath = Join-Path $LRoot 'list.json'
+    }
+    It 'reads what a GGUF file is, also when its word list comes first' {
+        New-Gguf "$LRoot/a.gguf" ([ordered]@{ 'tokenizer.ggml.tokens' = @('a', 'b'); 'general.architecture' = 'llama' }); (Read-GgufInfo "$LRoot/a.gguf").arch | Should -Be 'llama'
+        [IO.File]::WriteAllText("$LRoot/b.gguf", 'not a model'); (Read-GgufInfo "$LRoot/b.gguf").ok | Should -BeFalse
+    }
+    It 'lists every model with its place, its parts and its picture file' {
+        $items = @((New-Item2 'Eyes' ([ordered]@{ 'deep/m-Q4.gguf' = $chat; 'mmproj-F32.gguf' = $chat; 'mmproj-BF16.gguf' = $chat })), (New-Item2 'Parts' ([ordered]@{ 'x-00002-of-00002.gguf' = $chat; 'x-00001-of-00002.gguf' = $chat })))
+        (Update-LlamaList $items @($LRoot)).Text | Should -Be '2 models are in the llama.cpp list.'
+        $ini = Read-LlamaIni; Get-IniValue $ini['Eyes'] 'model' | Should -Be ([IO.Path]::Combine($items[0].Folder, 'deep', 'm-Q4.gguf')); Get-IniValue $ini['Eyes'] 'mmproj' | Should -BeLike '*mmproj-BF16.gguf'
+        Get-IniValue $ini['Parts'] 'model' | Should -BeLike '*x-00001-of-00002.gguf'
+        [IO.File]::ReadAllBytes($LlamaIni)[0] | Should -Be 59    # no byte order mark: llama.cpp refuses the file with one
+    }
+    It 'leaves out what llama.cpp cannot open, and says why' {
+        $items = @((New-Item2 'Paint' @{ 'f.gguf' = @{ 'general.architecture' = 'flux' } }), (New-Item2 'Half' @{ 'x-00001-of-00003.gguf' = $chat }), (New-Item2 'Raw' @{}), (New-Item2 'Zipped' @{} $true), (New-Item2 'Add' @{ 'l.gguf' = [ordered]@{ 'general.architecture' = 'llama'; 'general.type' = 'adapter' } }), (New-Item2 'Odd' @{ 'a#b.gguf' = $chat }))
+        $null = Update-LlamaList $items @($LRoot); $s = Read-LlamaState; @($s.rows).Count | Should -Be 0
+        $why = @{}; foreach ($l in $s.left) { $why[$l.name] = $l.why }
+        $why.Paint | Should -Match 'ComfyUI'; $why.Half | Should -Be 'Only 1 of its 3 parts are here.'; $why.Raw | Should -Match 'Not a GGUF model'; $why.Zipped | Should -Match 'Unpack it'; $why.Add | Should -Match 'add-on'; $why.Odd | Should -Match 'cannot read'
+    }
+    It 'sets search models up as such' {
+        $null = Update-LlamaList @(New-Item2 'Find' @{ 'e.gguf' = [ordered]@{ 'general.architecture' = 'qwen3'; 'qwen3.pooling_type' = 3 } }) @($LRoot); Get-IniValue (Read-LlamaIni)['Find'] 'embeddings' | Should -Be 'true'
+    }
+    It 'keeps your own lines and models, and drops what is gone' {
+        $a = New-Item2 'One' @{ 'a.gguf' = $chat }; $b = New-Item2 'Two' @{ 'b.gguf' = $chat }; $null = Update-LlamaList @($a, $b) @($LRoot)
+        [IO.File]::WriteAllText($LlamaIni, [IO.File]::ReadAllText($LlamaIni).Replace("[One]`n", "[*]`nctx-size = 8192`n`n[One]`ntemp = 0.5`n") + "`n[Mine]`nmodel = /elsewhere/m.gguf`n")
+        (Update-LlamaList @($a) @($LRoot)).Text | Should -Be '1 model is in the llama.cpp list (1 gone).'
+        $ini = Read-LlamaIni; @($ini.Keys) | Should -Be @('*', 'One', 'Mine'); Get-IniValue $ini['*'] 'ctx-size' | Should -Be '8192'; Get-IniValue $ini['One'] 'temp' | Should -Be '0.5'
+        $before = [IO.File]::ReadAllText($LlamaIni); $null = Update-LlamaList @($a) @($LRoot); [IO.File]::ReadAllText($LlamaIni) | Should -Be $before
+    }
+    It 'gives every model a name that the list allows' {
+        $null = Update-LlamaList @(New-Item2 'A [b]: c' ([ordered]@{ 'q4.gguf' = $chat; 'q8.gguf' = $chat })) @($LRoot); @((Read-LlamaIni).Keys) | Should -Be @('A (b) - c, q4', 'A (b) - c, q8')
+    }
+    It 'can only be reached from this PC, and not by other web sites' {
+        $a = Get-LlamaArguments 9931; $a[$a.IndexOf('--host') + 1] | Should -Be '127.0.0.1'; $a[$a.IndexOf('--cors-origins') + 1] | Should -Be 'localhost'; $a[$a.IndexOf('--models-max') + 1] | Should -Be '1'
+    }
+    It 'prefers a copy for the graphics card, then the newest' {
+        Mock Find-Llama { [pscustomobject]@{ path = 'c'; gpu = ''; build = 9000 }, [pscustomobject]@{ path = 'a'; gpu = 'graphics card'; build = 100 }, [pscustomobject]@{ path = 'b'; gpu = 'graphics card'; build = 200 } }
+        (Select-Llama).path | Should -Be 'b'
+    }
+    It 'does not take another program for llama.cpp' { Get-LlamaProcess @{ pid = $PID; started = "$((Get-Process -Id $PID).StartTime.ToUniversalTime().Ticks)" } | Should -BeNullOrEmpty }
+    It 'accepts only its own words from the page' { { Request-Llama 'format' } | Should -Throw }
+}

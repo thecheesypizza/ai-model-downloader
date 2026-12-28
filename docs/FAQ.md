@@ -39,7 +39,7 @@ No. Some makers want you to accept their terms first. Only for those models do y
 <details>
 <summary><b>Does it run the models too?</b></summary>
 
-No, it downloads and looks after them. To run them, use a program from the Software tab, such as LM Studio, Ollama or KoboldCpp.
+It downloads and looks after them. For GGUF chat models it can also start llama.cpp with all of them in its list. Other models need a program from the Software tab, such as LM Studio, Ollama or ComfyUI.
 
 </details>
 
@@ -176,7 +176,14 @@ It waits until the connection is back and carries on. It does not give up on the
 <details>
 <summary><b>What does removing a download delete?</b></summary>
 
-Only its place in the queue. Files that are already there stay in the download folder until you delete them.
+It asks you. You can take it out of the queue and keep what was fetched, or delete those files as well.
+
+</details>
+
+<details>
+<summary><b>What are temporary files, and can I delete them?</b></summary>
+
+The parts of downloads that are not complete yet. Press Temporary files (X) to look inside, continue or delete them. Whatever is deleted there also leaves the queue. If you delete them outside the app, it notices, takes the download out of the queue and tells you.
 
 </details>
 
@@ -300,6 +307,36 @@ What you sent to LM Studio or Ollama keeps working. If you pointed another progr
 <summary><b>How do I use several drives?</b></summary>
 
 Under Archive tools, Drives and second copies, add a folder on each drive. A drive for downloads holds other items than the main folder. A drive for second copies holds the same ones again. When a drive is unplugged, the list still shows what is on it.
+
+</details>
+
+## Running your models
+
+<details>
+<summary><b>How do I use my models in llama.cpp?</b></summary>
+
+Press llama.cpp (J), then Start llama.cpp. Its chat page opens in your browser with every GGUF model you have finished; choose one next to the message box. The app writes a list with the place of each model and keeps it up to date by itself, so nothing is moved or copied. Without the app open, run Send Models to llama.cpp.cmd or Start llama.cpp.cmd.
+
+</details>
+
+<details>
+<summary><b>Why is a model not in the llama.cpp list?</b></summary>
+
+llama.cpp opens GGUF files only. Original weights, picture and video models, add-ons, packed downloads and models with missing parts are left out. The llama.cpp screen names each one with the reason.
+
+</details>
+
+<details>
+<summary><b>Why does llama.cpp not find my models by itself?</b></summary>
+
+It only looks in one folder and one level below it. Your downloads are sorted deeper than that, so it needs the list that this app makes. With your own start command, add --models-preset and the path that the llama.cpp screen shows.
+
+</details>
+
+<details>
+<summary><b>What do the marks in the second box mean?</b></summary>
+
+The second box beside an item says what it is and what it needs. A green check mark means that the program or part is installed or downloaded. A yellow exclamation mark means that you still have to get it.
 
 </details>
 

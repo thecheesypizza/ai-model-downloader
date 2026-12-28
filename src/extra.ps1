@@ -694,33 +694,11 @@ $script:Tries = @{}
 $TryText = @{ quick = 'Explain in a few sentences why the sky is blue.'; story = 'Write a short story about a lighthouse keeper who finds a message in a bottle.'; code = 'Write a Python function that returns the n-th prime number, with a short example.'; reason = 'A boat covers 24 miles downstream in 2 hours and returns in 3 hours. What are the speed of the boat in still water and the speed of the current? Show your steps.' }
 function Import-Tries { $script:Tries = @{}; if ([IO.File]::Exists($TriesPath)) { try { $script:Tries = [IO.File]::ReadAllText($TriesPath) | ConvertFrom-Json -AsHashtable } catch { $script:Tries = @{} } } }
 function Get-LlamaServer {
-    $dir = Join-Path $ToolDir 'llama'
-    $exe = if ($IsWindows) { 'llama-server.exe' } else { 'llama-server' }
-    $here = Get-ChildItem -LiteralPath $dir -Recurse -File -Filter $exe -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($here) { return $here.FullName }
-    $found = Get-Command -Name $exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($found) { return $found.Source }
+    $here = Select-Llama; if ($here) { return $here.path }
     if (-not $IsWindows) { Write-Warning 'llama.cpp was not found. Install it with your package manager.'; return }
-    # The Vulkan build runs on AMD, NVIDIA and Intel cards alike.
-    # The Windows files are in the numbered builds, not in the newest finished release.
-    $release = $null; $asset = $null
-    foreach ($r in Invoke-RestMethod -Uri 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15' -Headers @{ 'User-Agent' = 'ai-model-downloader' } -TimeoutSec 60 | ForEach-Object { $_ }) {
-        $asset = $r.assets | Where-Object { $_.name -match '^llama-.*bin-win-vulkan-x64\.zip$' } | Select-Object -First 1
-        if ($asset) { $release = $r; break }
-    }
-    if (-not $asset -or -not "$($asset.browser_download_url)".StartsWith('https://github.com/ggml-org/llama.cpp/releases/download/')) { Write-Warning 'No Windows version of llama.cpp was found. Get it from https://github.com/ggml-org/llama.cpp/releases'; return }
-    if ("$(Read-Host "Get llama.cpp $($release.tag_name), $(Format-Size $asset.size), from github.com? It runs the test. [Y/n]")" -match '^\s*n') { return }
-    $null = [IO.Directory]::CreateDirectory($dir)
-    $zip = Join-Path $dir 'llama.zip'
-    try {
-        Write-Status 'fetching llama.cpp'
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 3
-        $digest = "$($asset.digest)" -replace '^sha256:', ''
-        if (-not $digest -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $digest) { throw 'llama.cpp does not match the checksum GitHub lists; not used.' }
-        Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
-    }
-    finally { if ([IO.File]::Exists($zip)) { [IO.File]::Delete($zip) } }
-    (Get-ChildItem -LiteralPath $dir -Recurse -File -Filter $exe | Select-Object -First 1).FullName
+    try { $release = Get-LlamaRelease } catch { Write-Warning $_.Exception.Message; return }
+    if ("$(Read-Host "Get llama.cpp $($release.Tag), $(Format-Size $release.Asset.size), from github.com? It runs the test. [Y/n]")" -match '^\s*n') { return }
+    Install-Llama $release
 }
 function Test-Model($Model) {
     $have = Get-Finished $Model
