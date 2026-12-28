@@ -1295,7 +1295,7 @@ Describe 'the folder tree' {
         $script:Temp = Join-Path $base 'new'; $script:OldTemps = @(Join-Path $base 'wait'); $old = & $put (Join-Path $base 'wait') 'OmniParser'; Move-Place $old (Join-Path $script:Root 'x') | Should -Be 'temp'
     }
     It 'does not take its own papers and leftovers for files of yours' {
-        $d = & $put $script:Root 'Godot' 'complete' '' 'sub/a.bin'; $null = [IO.Directory]::CreateDirectory((Join-Path $d '_about')); foreach ($n in '_repair.par2', '_repair.vol0+1.par2', 'x.zim.old') { [IO.File]::WriteAllText((Join-Path $d $n), 'x') }
+        $d = & $put $script:Root 'Godot' 'complete' '' 'sub/a.bin'; $null = [IO.Directory]::CreateDirectory((Join-Path $d '_about')); foreach ($n in '_repair.par2', '_repair.vol0+1.par2', 'x.zim.old', 'x.zim.aria2__temp') { [IO.File]::WriteAllText((Join-Path $d $n), 'x') }
         Test-OwnFiles $d (Read-Manifest $d) | Should -BeFalse; [IO.File]::WriteAllText((Join-Path $d 'mine.txt'), 'x'); Test-OwnFiles $d (Read-Manifest $d) | Should -BeTrue
     }
     It 'stops when asked and loses nothing' {

@@ -87,7 +87,7 @@ function Test-OwnFiles([string]$Folder, $Man) {
     foreach ($n in $ManifestName, "$ManifestName.tmp", $AboutName, '_download.lock', "$($Man.archive)", '.hfd', '.cache', 'desktop.ini', 'Thumbs.db', '.DS_Store') { if ($n) { $null = $known.Add($n) } }
     foreach ($e in [IO.Directory]::EnumerateFileSystemEntries($Folder)) {
         $n = [IO.Path]::GetFileName($e)
-        if ($known.Contains($n) -or $n -match '^_(repair|sample|packing|speed-|test-)' -or $n -match '\.(old|partial|aria2|damaged|copying)$') { continue }
+        if ($known.Contains($n) -or $n -match '^_(repair|sample|packing|speed-|test-)' -or $n -match '\.(old|partial|aria2(__temp)?|damaged|copying)$') { continue }
         return $true
     }
     $false
