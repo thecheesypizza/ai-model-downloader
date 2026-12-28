@@ -39,6 +39,8 @@ The two built files are in the repository, so people can run it without building
 | `src/folders.ps1` | Download folders and destinations |
 | `src/tree.ps1` | The folder tree: sections, plan, organizing and putting back |
 | `src/treewin.ps1` | The same in the window |
+| `src/queue.ps1` | Order of the queue, and actions for several downloads at once |
+| `src/groupwin.ps1` | Ticking and dragging in the window |
 | `src/arcwin.ps1`, `foldwin.ps1`, `optwin.ps1` | Windows for the archive tools, folders and options |
 | `src/remote.ps1`, `remotewin.ps1` | Phone remote: Tailscale, pairing, notifications, QR code, adding by link, and their windows |
 | `src/page.html` | The whole web page: markup, styles and script |

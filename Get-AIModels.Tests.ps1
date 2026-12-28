@@ -597,6 +597,36 @@ Describe 'queue' {
     It 'removes an item' { Invoke-QueueAction 'remove' $names[1]; $script:Items.Name | Should -Be @($names[0], $names[2]) }
 }
 
+Describe 'order of the queue and groups' {
+    BeforeEach {
+        $script:Items.Clear(); $script:Slots = @{}; $script:Going = $false; $script:Shared = New-Shared; $script:Packing = $null; $QueuePath = Join-Path $TestDrive 'queue2.json'; Mock Set-Reopen { }; Mock Save-Queue { }
+        foreach ($n in 'A', 'B', 'C', 'D', 'E', 'F') { $script:Items.Add([pscustomobject]@{ Name = $n; No = 1; GB = '1'; State = 'waiting'; Tries = 0; Drop = $false; Dest = ''; Model = $null }) }
+        $run = { foreach ($n in $args) { $script:Slots[$n] = @{ Shared = New-Shared }; (Get-QueueItem $n).State = 'active' } }
+        $order = { @($script:Items | Where-Object { -not $script:Slots.ContainsKey($_.Name) } | ForEach-Object Name) -join '' }
+    }
+    AfterEach { $script:Slots = @{}; $script:Items.Clear() }
+    It 'moves to the front wherever the running ones stand' {
+        & $run A D E; Invoke-QueueAction 'top' 'C'; & $order | Should -Be 'CBF'; Invoke-QueueAction 'top' 'F'; & $order | Should -Be 'FCB'
+        (Get-QueueItem 'B').State = 'paused'; Invoke-QueueAction 'play' 'B'; & $order | Should -Be 'BFC'
+        $script:Items.Count | Should -Be 6; $script:Slots.D.Shared.Pause | Should -BeFalse
+    }
+    It 'drops a group before another one or at the end, in its own order' {
+        & $run E; Move-QueueItem @('D', 'B') 'A' | Should -Be 2; & $order | Should -Be 'BDACF'
+        Move-QueueItem @('B', 'A') '' | Should -Be 2; & $order | Should -Be 'DCFBA'
+        Move-QueueItem @('E') '' | Should -Be 0; Move-QueueItem @('A') 'E' | Should -Be 1; & $order | Should -Be 'ADCFB'
+        { Move-QueueItem @('A') 'gone' } | Should -Throw; $script:Items.Count | Should -Be 6
+    }
+    It 'pauses, continues and removes a group, and saves once' {
+        & $run A; Invoke-QueueGroup 'pause' @('A', 'C', 'E', 'gone') | Should -Be '3 paused.'; Should -Invoke Save-Queue -Times 1 -Exactly
+        $script:Slots.A.Shared.Pause | Should -BeTrue; (Get-QueueItem 'C').State | Should -Be 'paused'; (Get-QueueItem 'B').State | Should -Be 'waiting'
+        $null = Invoke-QueueGroup 'play' @('C', 'E'); (Get-QueueItem 'E').State | Should -Be 'waiting'; & $order | Should -Be 'BCDEF'; $script:Going | Should -BeTrue
+        Invoke-QueueGroup 'remove' @('B', 'F') | Should -BeLike '2 removed*'; & $order | Should -Be 'CDE'
+        { Invoke-QueueGroup 'format' @('C') } | Should -Throw; { Invoke-QueueGroup 'pause' @('gone') } | Should -Throw
+        Invoke-WebAction ([pscustomobject]@{ op = 'group'; value = 'move'; names = @('E'); before = 'C' }) | Should -Be '1 moved.'; & $order | Should -Be 'ECD'
+    }
+    It 'finds the place under the pointer' { Get-DropPlace @('A', 'B') @(10, 30) 5 | Should -Be 'A'; Get-DropPlace @('A', 'B') @(10, 30) 20 | Should -Be 'B'; Get-DropPlace @('A', 'B') @(10, 30) 99 | Should -Be '' }
+}
+
 Describe 'checksums' {
     BeforeEach {
         $script:Root = Join-Path $TestDrive 'sums'; $null = New-Item -ItemType Directory -Force $script:Root

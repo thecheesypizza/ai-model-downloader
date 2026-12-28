@@ -5180,7 +5180,7 @@ $Steps = @(
     'Press Detect GPU, CPU and RAM. Models are then marked green (runs well), yellow (slower) or red (too big or no room).'
     'Press Test My Speed once. It tries every download engine for a few seconds and keeps the fastest.'
     'Tick what you want and press Download Selected. You can keep adding while others are running.'
-    'Open the download manager (Q) to pause, continue, reorder or remove each download.'
+    'Open the download manager (Q) to pause, continue, reorder or remove each download. Drag the three lines to change the order, and tick several to do it with all of them.'
     'When a download is done, open it in a program from the Software tab. LM Studio is the easiest start for chat models.'
 )
 $Faq = @(
@@ -5194,6 +5194,7 @@ $Faq = @(
     , @('How do I download only at night?', 'Open Options (S), Schedule. Switch the timetable on and add the hours you want, or press Nights. Outside those hours downloads wait, or run slowly if you prefer that. Keep the app open. Download now anyway ignores the timetable until its next change.')
     , @('My internet is slow for everyone while this runs. What can I do?', 'Open Options (S), Speed. The speed limit counts for all downloads together and works at once. Or switch on the network watch: it measures how quickly your router and the internet answer, slows down when that takes longer than your threshold, and speeds up again when it is calm. A threshold of 20 ms reacts early, 100 ms late.')
     , @('How are the speeds in the queue estimated?', 'Press Estimate speeds in the download manager (V). For each waiting download it fetches a few megabytes of its largest file, measures, and throws them away. That takes a few seconds and at most about 16 MB each. The estimate is never higher than your drive or your own speed limit allows. It is one moment over one connection, so the real speed can differ, and it comes out lower while something else is downloading. After that, Fastest first puts the quickest ones on top.')
+    , @('How do I change the order of the queue, or pause several at once?', 'Open the download manager (Q) and drag a waiting download by the three lines next to its name. That also works while others are downloading; those carry on. Tick several, or use Select all, paused or failed, and you can pause, resume, remove or move them together. Dragging one that is ticked moves all that are ticked.')
     , @('Can I see the separate files of a download?', 'Yes. Press Show files under an item in the download manager, or Show all files (F) for all of them. You see the name, size and state of each file. For something that has not started yet they are looked up at its source.')
     , @('What happens to a download that is very slow?', 'After a minute below 1 MB/s it moves to the bottom of the queue, and the next one starts. What it has is kept, and it goes on from there when its turn comes again. You can change the speed and the time, or switch this off, in Options, Speed. When three in a row are slow, the cause is your line or drive, so it stops moving things for half an hour.')
     , @('Why is a download so slow?', 'Press Find out why it is slow in Options, Speed. It measures Hugging Face, GitHub and your drive, looks at your limits, and says which of them holds it back. The answer is saved as Speed report.txt next to the program.')
@@ -6790,6 +6791,51 @@ function Get-PartsText($P) {
     $lines -join "`n"
 }
 
+
+# ------------------------------------------------------------ order of the queue, and several downloads at a time ------------------------------------------------------------
+
+# What runs or finishes always comes first. Only what waits has an order, so moving never disturbs a running download.
+# Puts them before the waiting item $Before, or at the end when that is empty. They keep their own order. Returns how many moved.
+function Move-QueueItem([string[]]$Names, [string]$Before) {
+    $set = [System.Collections.Generic.HashSet[string]]::new([string[]]@($Names))
+    $top = @($script:Items | Where-Object { $script:Slots.ContainsKey($_.Name) }); $rest = @($script:Items | Where-Object { -not $script:Slots.ContainsKey($_.Name) })
+    $move = @($rest | Where-Object { $set.Contains($_.Name) }); $keep = @($rest | Where-Object { -not $set.Contains($_.Name) })
+    if (-not $move.Count) { return 0 }
+    $at = $keep.Count
+    if ($Before) {
+        $at = -1
+        for ($i = 0; $i -lt $keep.Count; $i++) { if ($keep[$i].Name -eq $Before) { $at = $i; break } }
+        if ($at -lt 0) { if ($script:Slots.ContainsKey($Before)) { $at = 0 } else { throw 'The queue changed meanwhile. Please move it again.' } }    # that one has just started
+    }
+    $script:Items.Clear()
+    foreach ($i in $top) { $script:Items.Add($i) }
+    for ($i = 0; $i -lt $at; $i++) { $script:Items.Add($keep[$i]) }
+    foreach ($i in $move) { $script:Items.Add($i) }
+    for ($i = $at; $i -lt $keep.Count; $i++) { $script:Items.Add($keep[$i]) }
+    $move.Count
+}
+function Move-ToFront([string[]]$Names) {
+    $first = @($script:Items | Where-Object { -not $script:Slots.ContainsKey($_.Name) -and $_.Name -notin $Names } | Select-Object -First 1)
+    Move-QueueItem $Names $(if ($first.Count) { $first[0].Name } else { '' })
+}
+
+# Pause, continue, remove or move everything that is ticked in the download manager. The queue is saved once, at the end.
+function Invoke-QueueGroup([string]$Do, [string[]]$Names, [string]$Before) {
+    if ($Do -notin 'pause', 'play', 'remove', 'top', 'move') { throw 'That cannot be done with several downloads.' }
+    $list = @($Names | Where-Object { $_ -and (Get-QueueItem $_) } | Select-Object -Unique)
+    if (-not $list.Count) { throw 'Those are not in the queue any more.' }
+    $n = $list.Count
+    if ($Do -eq 'top') { $n = Move-ToFront $list } elseif ($Do -eq 'move') { $n = Move-QueueItem $list $Before }
+    else { foreach ($name in $list) { Invoke-QueueAction $Do $name -Group } }
+    Save-Queue
+    Set-Reopen $script:Going
+    switch ($Do) {
+        'pause' { "$n paused." }
+        'play' { "$n will continue, in the order of the queue." }
+        'remove' { "$n removed from the queue. What was fetched stays on the drive." }
+        default { if ($n) { "$n moved." } else { 'Those are running already, so there is nothing to move.' } }
+    }
+}
 # ---- where downloads go
 # Unfinished downloads can have a folder of their own. When one is complete it moves to its final folder: the main folder, the
 # drive chosen by the rule, or the folder you gave that download in the download manager.
@@ -7560,6 +7606,82 @@ function Show-Tree {
     $ui.TreeStatus.Text = if ($script:Job) { 'Another task is running. Wait for it, or stop it.' } else { '' }
     Update-TreeBody
     $script:TreeWin.Show(); $null = $script:TreeWin.Activate()
+}
+
+# ------------------------------------------------------------ window: ticking and dragging in the download manager ------------------------------------------------------------
+
+$script:Ticked = [System.Collections.Generic.HashSet[string]]::new()    # names ticked in the manager
+$script:RowDrag = $null
+
+function Add-RowHandles($Line, [string]$Name) {
+    $grip = New-Text ([string][char]0x2261) 'Muted' 20
+    $grip.Tag = $Name; $grip.ToolTip = 'Drag to another place in the queue. Drag a ticked one to move everything that is ticked.'
+    $grip.Cursor = [System.Windows.Input.Cursors]::SizeNS; $grip.Padding = [System.Windows.Thickness]::new(2, 0, 8, 0); $grip.VerticalAlignment = 'Center'
+    $grip.Background = [System.Windows.Media.Brushes]::Transparent    # so the space around the lines can be gripped as well
+    $grip.Add_MouseLeftButtonDown({ param($from, $e) Start-RowDrag $this; $e.Handled = $true })
+    $grip.Add_MouseMove({ param($from, $e) if ($script:RowDrag) { Move-RowDrag $e } })
+    $grip.Add_MouseLeftButtonUp({ param($from, $e) Stop-RowDrag $true; $e.Handled = $true })
+    $grip.Add_LostMouseCapture({ Stop-RowDrag $false })
+    $tick = [System.Windows.Controls.CheckBox]::new()
+    $tick.Tag = $Name; $tick.VerticalAlignment = 'Center'; $tick.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0); $tick.IsChecked = $script:Ticked.Contains($Name)
+    [System.Windows.Automation.AutomationProperties]::SetName($tick, "Select $Name")
+    $tick.Add_Click({ if ($this.IsChecked) { $null = $script:Ticked.Add("$($this.Tag)") } else { $null = $script:Ticked.Remove("$($this.Tag)") }; Update-Group })
+    foreach ($x in $grip, $tick) { [System.Windows.Controls.DockPanel]::SetDock($x, 'Left'); $null = $Line.Children.Add($x) }
+    @{ Grip = $grip; Tick = $tick }
+}
+
+function Update-Group {
+    $here = @($script:Items | ForEach-Object { $_.Name })
+    foreach ($n in @($script:Ticked)) { if ($here -notcontains $n) { $null = $script:Ticked.Remove($n) } }
+    $ui = $script:ManagerUI; $n = $script:Ticked.Count
+    foreach ($r in $script:ManagerRows.Values) { if ($r.Tick) { $on = $script:Ticked.Contains("$($r.Tick.Tag)"); if ($r.Tick.IsChecked -ne $on) { $r.Tick.IsChecked = $on } } }
+    $ui.GroupBar.Visibility = if ($here.Count -gt 1) { 'Visible' } else { 'Collapsed' }
+    $ui.GroupDo.Visibility = if ($n) { 'Visible' } else { 'Collapsed' }
+    $ui.GroupText.Text = "$n selected"
+}
+function Set-Ticked([string]$Which) {
+    $script:Ticked.Clear()
+    foreach ($i in $script:Items) { if ($Which -eq 'all' -or $Which -eq $i.State) { $null = $script:Ticked.Add($i.Name) } }
+    if ($Which -in 'paused', 'failed' -and -not $script:Ticked.Count) { Add-Log "Nothing is $(if ($Which -eq 'paused') { 'paused' } else { 'stopped after errors' })." }
+    Update-Group
+}
+function Invoke-GroupButton([string]$What) { Invoke-ManagerTool { Invoke-QueueGroup $What @($script:Ticked) '' } }
+
+function Start-RowDrag($Grip) {
+    $name = "$($Grip.Tag)"
+    $rest = @($script:Items | Where-Object { -not $script:Slots.ContainsKey($_.Name) } | ForEach-Object { $_.Name })
+    if ($rest -notcontains $name) { return }
+    $move = @(if ($script:Ticked.Contains($name)) { $rest | Where-Object { $script:Ticked.Contains($_) } } else { $name })
+    $line = [System.Windows.Controls.Border]::new(); $line.Height = 3; $line.IsHitTestVisible = $false
+    $line.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'Accent')
+    $script:RowDrag = @{ Grip = $Grip; Names = $move; Keep = @($rest | Where-Object { $move -notcontains $_ }); Before = $null; Line = $line }
+    foreach ($n in $move) { if ($script:ManagerRows[$n]) { $script:ManagerRows[$n].Box.Opacity = 0.45 } }
+    $null = $Grip.CaptureMouse()
+}
+# The first waiting row whose middle lies below the pointer. '' = after the last one.
+function Get-DropPlace([string[]]$Names, [double[]]$Middles, [double]$Y) { for ($i = 0; $i -lt $Names.Count; $i++) { if ($Y -lt $Middles[$i]) { return $Names[$i] } }; '' }
+function Move-RowDrag($E) {
+    $d = $script:RowDrag; $rows = $script:ManagerUI.Rows; $scroll = $script:ManagerUI.RowScroll
+    if (-not $d.Keep.Count) { return }
+    $y = $E.GetPosition($scroll).Y
+    if ($y -lt 30) { $scroll.ScrollToVerticalOffset($scroll.VerticalOffset - 24) } elseif ($y -gt $scroll.ActualHeight - 30) { $scroll.ScrollToVerticalOffset($scroll.VerticalOffset + 24) }
+    $names = @($d.Keep | Where-Object { $script:ManagerRows[$_] })
+    $middles = [double[]]@(foreach ($n in $names) { $b = $script:ManagerRows[$n].Box; $b.TranslatePoint([System.Windows.Point]::new(0, 0), $rows).Y + $b.ActualHeight / 2 })
+    $before = Get-DropPlace $names $middles $E.GetPosition($rows).Y
+    if ($null -ne $d.Before -and $d.Before -eq $before) { return }
+    $d.Before = $before
+    $rows.Children.Remove($d.Line)
+    $at = if ($before) { $rows.Children.IndexOf($script:ManagerRows[$before].Box) } else { $rows.Children.IndexOf($script:ManagerRows[$names[-1]].Box) + 1 }
+    $rows.Children.Insert($at, $d.Line)
+}
+function Stop-RowDrag([bool]$Drop) {
+    $d = $script:RowDrag
+    if (-not $d) { return }
+    $script:RowDrag = $null    # first, because letting go of the mouse comes back here
+    $d.Grip.ReleaseMouseCapture()
+    $script:ManagerUI.Rows.Children.Remove($d.Line)
+    foreach ($n in $d.Names) { if ($script:ManagerRows[$n]) { $script:ManagerRows[$n].Box.Opacity = 1.0 } }
+    if ($Drop -and $null -ne $d.Before) { Invoke-ManagerTool { Invoke-QueueGroup 'move' $d.Names $d.Before } } else { Update-Manager }
 }
 # ---- the same Options panel in the window. The settings that used to stand in the side bar move in here.
 $OptionsXaml = @'
@@ -9028,7 +9150,7 @@ function Get-RestAction {
     if (@($script:Items | Where-Object { $_.State -eq 'paused' -and -not $script:Slots.ContainsKey($_.Name) }).Count) { return 'playrest' }
     ''
 }
-function Invoke-QueueAction([string]$Action, [string]$Name) {
+function Invoke-QueueAction([string]$Action, [string]$Name, [switch]$Group) {    # -Group: one of several, so it stays in its place and the caller saves
     if ($script:Packing -and $script:Packing.Name -eq $Name -and $Action -in 'pause', 'remove') { $script:Packing.Shared.Pause = $true; return }
     $item = if ($Name) { Get-QueueItem $Name }
     $slot = if ($Name) { $script:Slots[$Name] }
@@ -9041,13 +9163,13 @@ function Invoke-QueueAction([string]$Action, [string]$Name) {
         'play' {
             if (-not $item) { return }
             $item.State = 'waiting'; $item.Tries = 0
-            if (-not $slot) { $null = $script:Items.Remove($item); $script:Items.Insert([math]::Min($script:Slots.Count, $script:Items.Count), $item) }
+            if (-not $slot -and -not $Group) { $null = Move-ToFront $Name }
             $script:Going = $true
         }
         'top' {
             if (-not $item) { return }
             $item | Add-Member -NotePropertyName SlowAt -NotePropertyValue $null -Force
-            $null = $script:Items.Remove($item); $script:Items.Insert([math]::Min($script:Slots.Count, $script:Items.Count), $item)
+            $null = Move-ToFront $Name
         }
         'remove' {
             if (-not $item) { return }
@@ -9073,6 +9195,7 @@ function Invoke-QueueAction([string]$Action, [string]$Name) {
             $script:Going = [bool]$script:Items.Count
         }
     }
+    if ($Group) { return }
     Save-Queue
     Set-Reopen $script:Going
 }
@@ -9584,7 +9707,20 @@ $ManagerXaml = @'
       <Button x:Name="FilesButton" Content="Show all files" Margin="0,2,8,2" ToolTip="The separate files of every item (F)"/>
     </WrapPanel>
     <TextBlock x:Name="RoomText" DockPanel.Dock="Top" Margin="0,0,0,8" TextWrapping="Wrap" Visibility="Collapsed"/>
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <WrapPanel x:Name="GroupBar" DockPanel.Dock="Top" Margin="0,0,0,6" Visibility="Collapsed">
+      <Button x:Name="TickAll" Content="Select all" Margin="0,2,8,2"/>
+      <Button x:Name="TickNone" Content="Select none" Margin="0,2,8,2"/>
+      <Button x:Name="TickPaused" Content="Select paused" Margin="0,2,8,2"/>
+      <Button x:Name="TickFailed" Content="Select failed" Margin="0,2,8,2"/>
+    </WrapPanel>
+    <WrapPanel x:Name="GroupDo" DockPanel.Dock="Top" Margin="0,0,0,6" Visibility="Collapsed">
+      <TextBlock x:Name="GroupText" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,2,12,2"/>
+      <Button x:Name="GroupPause" Content="Pause" Margin="0,2,8,2"/>
+      <Button x:Name="GroupPlay" Content="Resume" Margin="0,2,8,2"/>
+      <Button x:Name="GroupTop" Content="Move to the front" Margin="0,2,8,2"/>
+      <Button x:Name="GroupRemove" Content="Remove" Margin="0,2,8,2" ToolTip="Takes them out of the queue. What was fetched stays on the drive."/>
+    </WrapPanel>
+    <ScrollViewer x:Name="RowScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <StackPanel x:Name="Rows"/>
     </ScrollViewer>
   </DockPanel>
@@ -9717,6 +9853,7 @@ function New-ManagerRow($v) {
     $remove = New-RowButton ([string][char]0x2715) 'Remove from here' $v.Name 'remove'
     foreach ($b in $remove, $top, $toggle) { [System.Windows.Controls.DockPanel]::SetDock($b, 'Right'); $null = $line.Children.Add($b) }
     if ($v.State -eq 'packing') { $toggle.Visibility = 'Collapsed'; $top.Visibility = 'Collapsed' }
+    $hold = if ($v.State -ne 'packing') { Add-RowHandles $line $v.Name } else { @{} }
     $title = New-Text $v.Name '' 13.5
     $title.FontWeight = 'SemiBold'; $title.VerticalAlignment = 'Center'
     $null = $line.Children.Add($title)
@@ -9734,7 +9871,7 @@ function New-ManagerRow($v) {
     $scroll = [System.Windows.Controls.ScrollViewer]::new(); $scroll.MaxHeight = 240; $scroll.VerticalScrollBarVisibility = 'Auto'; $scroll.Margin = [System.Windows.Thickness]::new(14, 5, 0, 0); $scroll.Content = $parts; $scroll.Visibility = 'Collapsed'
     foreach ($x in $line, $state, $bar, $numbers, $files, $more, $scroll) { $null = $box.Children.Add($x) }
     if ($v.State -ne 'packing') { Add-RowMenu $box $v.Name; $box.ToolTip = 'Right click to change where it goes' }
-    return @{ Box = $box; Toggle = $toggle; State = $state; Bar = $bar; Numbers = $numbers; Files = $files; FileRows = @{}; More = $more; Parts = $parts; Scroll = $scroll }
+    return @{ Box = $box; Toggle = $toggle; State = $state; Bar = $bar; Numbers = $numbers; Files = $files; FileRows = @{}; More = $more; Parts = $parts; Scroll = $scroll; Grip = $hold.Grip; Tick = $hold.Tick; Top = $top }
 }
 
 $script:PartsOpen = [System.Collections.Generic.HashSet[string]]::new(); $script:PartsAt = [DateTime]::MinValue; $script:PartsAll = $false
@@ -9746,7 +9883,7 @@ function Update-Manager {
     $view = @(Get-QueueView)
     $script:UI.ManagerButton.Content = if ($view.Count) { "Download manager ($($view.Count))" } else { 'Download manager' }
     $script:UI.PauseButton.Content = if ($script:Going) { 'Pause All (P)' } else { 'Continue All (P)' }
-    if (-not $script:Manager -or -not $script:Manager.IsVisible) { return }
+    if (-not $script:Manager -or -not $script:Manager.IsVisible -or $script:RowDrag) { return }    # not under your hand while you drag
     $ui = $script:ManagerUI
     $view = @($view | Where-Object { $_.State -in 'active', 'pausing' }) + @($view | Where-Object { $_.State -eq 'finishing' }) + @($view | Where-Object { $_.State -notin 'active', 'pausing', 'finishing' })
     $down = @($view | Where-Object { $_.State -ne 'packing' })
@@ -9796,6 +9933,7 @@ function Update-Manager {
         $row.Toggle.Tag = @($v.Name, $(if ($on) { 'pause' } else { 'play' }))
         $row.Toggle.ToolTip = if ($on) { 'Pause this download' } else { 'Continue this download' }
         $row.Toggle.IsEnabled = $v.State -ne 'pausing'
+        if ($row.Grip) { $row.Grip.Visibility = $row.Top.Visibility = if ($v.State -in 'active', 'finishing', 'pausing') { 'Collapsed' } else { 'Visible' } }    # only what waits has a place
         $row.State.Text = "$(if ($script:NoRoom.Contains($v.Name)) { 'Will not fit on the drive. ' })$(if ($v.State -eq 'finishing' -and $v.Note) { $v.Note } else { "$($StateWords[$v.State])$(if ($v.Note -like 'was slow*') { ", $($v.Note)" })" })$(if ($v.Dest) { ". Goes to $($v.Dest)" })"
         $row.Bar.Value = Get-Percent $v
         $row.Numbers.Text = Get-ViewText $v
@@ -9819,6 +9957,7 @@ function Update-Manager {
             $row.FileRows[$f.Name].Text.Text = if ($f.State -eq 'checking' -and -not $f.Done) { 'Downloaded, waiting for its check' } elseif ($f.State -eq 'checking') { 'Checking the finished file, {0:N0}%' -f (Get-Percent $f) } elseif ($f.State -eq 'joining') { ('Downloaded. Joining the pieces into one file, {0:N0}%   {1}   Pausing starts this step again.' -f (Get-Percent $f), (Format-Left $f.Left)) } else { Get-ViewText $f }
         }
     }
+    Update-Group
 }
 
 function Show-Manager([bool]$On = $true) {
@@ -9830,7 +9969,7 @@ function Show-Manager([bool]$On = $true) {
         $script:Manager.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Fg')
         $script:Manager.Owner = $script:Window
         $script:ManagerUI = @{}
-        foreach ($name in 'AllButton', 'RestButton', 'RoomText', 'TotalText', 'TotalBar', 'Rows', 'EstButton', 'SizeButton', 'FastButton', 'FilesButton') { $script:ManagerUI[$name] = $script:Manager.FindName($name) }
+        foreach ($name in 'AllButton', 'RestButton', 'RoomText', 'TotalText', 'TotalBar', 'Rows', 'EstButton', 'SizeButton', 'FastButton', 'FilesButton', 'RowScroll', 'GroupBar', 'GroupDo', 'GroupText', 'TickAll', 'TickNone', 'TickPaused', 'TickFailed', 'GroupPause', 'GroupPlay', 'GroupTop', 'GroupRemove') { $script:ManagerUI[$name] = $script:Manager.FindName($name) }
         $script:ManagerUI.TotalBar.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Good')
         $script:ManagerUI.TotalBar.SetResourceReference([System.Windows.Controls.Control]::BackgroundProperty, 'CardHover')
         $script:ManagerUI.AllButton.Add_Click({ Switch-Going })
@@ -9839,11 +9978,15 @@ function Show-Manager([bool]$On = $true) {
         $script:ManagerUI.SizeButton.Add_Click({ Invoke-ManagerTool { Set-QueueOrder 'size' } })
         $script:ManagerUI.FastButton.Add_Click({ Invoke-ManagerTool { Set-QueueOrder 'fast' } })
         $script:ManagerUI.FilesButton.Add_Click({ Switch-Parts })
+        $script:ManagerUI.TickAll.Add_Click({ Set-Ticked 'all' }); $script:ManagerUI.TickNone.Add_Click({ Set-Ticked 'none' })
+        $script:ManagerUI.TickPaused.Add_Click({ Set-Ticked 'paused' }); $script:ManagerUI.TickFailed.Add_Click({ Set-Ticked 'failed' })
+        $script:ManagerUI.GroupPause.Add_Click({ Invoke-GroupButton 'pause' }); $script:ManagerUI.GroupPlay.Add_Click({ Invoke-GroupButton 'play' })
+        $script:ManagerUI.GroupTop.Add_Click({ Invoke-GroupButton 'top' }); $script:ManagerUI.GroupRemove.Add_Click({ Invoke-GroupButton 'remove' })
         $script:Manager.Left = $script:Window.Left + $script:Window.ActualWidth - 690
         $script:Manager.Top = $script:Window.Top + 90
         # Closing it only hides it; it is thrown away together with the main window.
         $script:Manager.Add_Closing({ param($from, $e) if (-not $script:Leaving) { $e.Cancel = $true; $script:Manager.Hide() } })
-        $script:Manager.Add_PreviewKeyDown({ param($from, $e) if ($e.Key -in 'Escape', 'Q') { $script:Manager.Hide(); $e.Handled = $true } elseif ($e.Key -eq 'O') { Switch-Rest; $e.Handled = $true } elseif ($e.Key -eq 'V') { Invoke-ManagerTool { Switch-Estimate }; $e.Handled = $true } elseif ($e.Key -eq 'Z') { Invoke-ManagerTool { Set-QueueOrder 'size' }; $e.Handled = $true } elseif ($e.Key -eq 'F') { Switch-Parts; $e.Handled = $true } elseif ($e.Key -eq 'P') { Switch-Going; $e.Handled = $true } })
+        $script:Manager.Add_PreviewKeyDown({ param($from, $e) if ($script:RowDrag -and $e.Key -eq 'Escape') { Stop-RowDrag $false; $e.Handled = $true } elseif ($e.Key -in 'Escape', 'Q') { $script:Manager.Hide(); $e.Handled = $true } elseif ($e.Key -eq 'O') { Switch-Rest; $e.Handled = $true } elseif ($e.Key -eq 'V') { Invoke-ManagerTool { Switch-Estimate }; $e.Handled = $true } elseif ($e.Key -eq 'Z') { Invoke-ManagerTool { Set-QueueOrder 'size' }; $e.Handled = $true } elseif ($e.Key -eq 'F') { Switch-Parts; $e.Handled = $true } elseif ($e.Key -eq 'P') { Switch-Going; $e.Handled = $true } })
     }
     $script:ManagerOrder = $null
     $script:Manager.Show()
@@ -10983,6 +11126,7 @@ function Invoke-WebAction($In) {
         'download' { if (-not $names.Count) { throw 'Tick something first.' }; $n = Add-Downloads $names; return "$n added to the queue." }
         'resume' { $n = Resume-All; return $(if ($n) { "$n in the queue." } else { 'Nothing to resume.' }) }
         { $_ -in 'pause', 'play', 'top', 'remove' } { if ((Get-QueueItem "$($In.name)") -or ($script:Packing -and $script:Packing.Name -eq "$($In.name)")) { Invoke-QueueAction $op "$($In.name)" }; return '' }
+        'group' { return (Invoke-QueueGroup "$($In.value)" @(@($In.names) | Select-Object -First 5000 | ForEach-Object { "$_" }) "$($In.before)") }
         'estimate' { return (Switch-Estimate) }
         'sort' { return (Set-QueueOrder "$($In.value)") }
         { $_ -in 'pauseall', 'playall', 'pauserest', 'playrest' } { Invoke-QueueAction $op; return '' }
