@@ -2374,7 +2374,7 @@ function Invoke-Watched {
             }
             if ((Test-Pause) -and -not $proc.HasExited) { $paused = $true; break }
             if ($script:Relink) { $script:Relink = $false; break }
-            if ($OnTick -and $watch.ElapsedMilliseconds -ge $next) { $next += 1000; $null = & $OnTick }
+            if ($watch.ElapsedMilliseconds -ge $next) { $next += 1000; if ($script:Checks) { Receive-Check }; if ($OnTick) { $null = & $OnTick } }
             if ($proc.HasExited -and -not $waiting[0] -and -not $waiting[1]) { break }
             if (-not $got) { Start-Sleep -Milliseconds 100 }
         }
@@ -2575,8 +2575,11 @@ function Invoke-Aria($File, [string]$Partial, [long]$Before, [long]$Total, [stri
     if ($proxy) { $stdin += "  all-proxy=$($proxy -replace '^https:', 'http:')" }
     $connections = Get-Connections $File.url 16
     if ($direct.Auth) { $stdin += "  header=Authorization: Bearer $($script:Token)" }
+    # By itself aria2 tells servers that it also takes a metalink (a list of mirrors). Kiwix then sends that list instead of the file,
+    # and aria2 saves the real file under a name of its own. So ask for the plain file, and never follow such a list.
+    $stdin += '  header=Accept: */*'
     $arguments = @('--input-file=-', '--continue=true', "--split=$connections", "--max-connection-per-server=$connections", '--min-split-size=8M',
-        '--file-allocation=none', '--auto-save-interval=1', '--auto-file-renaming=false', '--max-tries=3', '--retry-wait=3',
+        '--file-allocation=none', '--follow-metalink=false', '--auto-save-interval=1', '--auto-file-renaming=false', '--max-tries=3', '--retry-wait=3',
         '--connect-timeout=30', '--timeout=60', '--lowest-speed-limit=1K', '--summary-interval=1', '--show-console-readout=true',
         '--console-log-level=warn', '--download-result=hide', '--enable-color=false', "--stop-with-process=$PID",
         # Many home networks hand out IPv6 addresses that go nowhere; aria2 does not fall back by itself.
@@ -2666,7 +2669,8 @@ function Remove-Partial([string]$Partial) {
 }
 
 # Returns 'ok', 'paused' or 'failed'. $script:Have1 is left at the bytes fetched of this file.
-function Get-OneFile($File, [string]$Folder, [long]$Before, [long]$Total, [string]$Label, [string]$Aria) {
+# With -Later a big file is checked in the background, so the next download does not wait for it; the answer is then 'check'.
+function Get-OneFile($File, [string]$Folder, [long]$Before, [long]$Total, [string]$Label, [string]$Aria, [switch]$Later) {
     Assert-SafePath $File.path
     $dest = Join-Path $Folder $File.path
     $partial = "$dest.partial"
@@ -2678,9 +2682,18 @@ function Get-OneFile($File, [string]$Folder, [long]$Before, [long]$Total, [strin
     if (-not $Aria -and [IO.File]::Exists($marker) -and $size -gt 0 -and (Get-Length $partial) -lt 0.05 * $size) { Remove-Partial $partial }
     $script:Have1 = 0L
 
+    $whole = $false
     if ([IO.File]::Exists($dest)) {
-        if ($size -eq 0 -or (Get-Length $dest) -eq $size) { return 'ok' }
-        Move-Item -LiteralPath $dest -Destination "$dest.old" -Force
+        if ($size -eq 0 -or (Get-Length $dest) -eq $size) {
+            if (-not $File.sha256) { return 'ok' }
+            # All there, but nobody noted that it was checked. So check it now, without fetching it again.
+            Remove-Partial $partial
+            Move-Item -LiteralPath $dest -Destination $partial -Force
+            $whole = $true
+        }
+        elseif ([IO.File]::Exists("$dest.aria2__temp") -or [IO.File]::Exists("$dest.aria2")) { [IO.File]::Delete($dest) }    # a piece of this same file that aria2 left, not an older version
+        else { Move-Item -LiteralPath $dest -Destination "$dest.old" -Force }
+        foreach ($note in "$dest.aria2__temp", "$dest.aria2") { if ([IO.File]::Exists($note)) { [IO.File]::Delete($note) } }
     }
     # Only aria2 can continue a file that aria2 started.
     Restore-AriaNote $partial
@@ -2694,7 +2707,7 @@ function Get-OneFile($File, [string]$Folder, [long]$Before, [long]$Total, [strin
     # After a power cut the last bit of a file can be blank although its length looks right. Fetching 16 MB again is cheap;
     # finding out at the final check would mean starting over.
     $length = Get-Length $partial
-    if (-not [IO.File]::Exists($marker) -and $length -gt 64MB) {
+    if (-not $whole -and -not [IO.File]::Exists($marker) -and $length -gt 64MB) {
         $fs = [IO.File]::Open($partial, [IO.FileMode]::Open, [IO.FileAccess]::Write)
         try { $fs.SetLength($length - 16MB) } finally { $fs.Dispose() }
     }
@@ -2741,6 +2754,7 @@ function Get-OneFile($File, [string]$Folder, [long]$Before, [long]$Total, [strin
     if ($File.sha256) {
         Publish-File $File.path 0 $got 0 'checking'
         Publish-Progress ($Before + $got) $Total 0
+        if ($Later -and $got -ge $script:CheckLaterFrom) { Start-Check $File $partial $dest $got; return 'check' }
         $hash = Get-Sha256 $partial $Label $File.path
         if ($null -eq $hash) { return 'paused' }
         Write-Host ''
@@ -2753,6 +2767,123 @@ function Get-OneFile($File, [string]$Folder, [long]$Before, [long]$Total, [strin
     Move-Item -LiteralPath $partial -Destination $dest -Force
     Remove-Item -LiteralPath "$partial.aria2", "$partial.aria2__temp" -Force -ErrorAction SilentlyContinue
     return 'ok'
+}
+
+# ------------------------------------------------------------ checking while the next one downloads ------------------------------------------------------------
+
+# Big files are checked in the background: the same item's next file, or the next item in the queue, downloads meanwhile.
+# One item has one checker, which takes its files one by one. All items share one gate, so only one file is read at a time:
+# two at once would only fight over the drive. A file counts as finished, and gets its real name, only after its check.
+$script:CheckLaterFrom = 64MB    # smaller ones take a moment and are checked on the spot
+$script:Checks = $null
+$script:CheckGate = [System.Threading.SemaphoreSlim]::new(1, 1)
+$CheckScript = {
+    param($Jobs, $Results, $Flags, $Gate, $Files, $Native)
+    while (-not $Flags.Stop) {
+        $job = $null
+        if (-not $Jobs.TryDequeue([ref]$job)) { if ($Flags.NoMore) { break }; Start-Sleep -Milliseconds 100; continue }
+        $answer = @{ Job = $job; Hash = ''; Error = '' }
+        $held = $false; $polite = $false; $fs = $null; $sha = $null
+        try {
+            while (-not $Flags.Stop -and -not $held) { $held = $Gate.Wait(200) }
+            if ($Flags.Stop) { break }
+            # Downloads get the drive first. After twenty minutes this takes its normal share again.
+            if ($Native -and $Flags.Busy) { $Native::Polite($true); $polite = $true }
+            $sha = [System.Security.Cryptography.IncrementalHash]::CreateHash([System.Security.Cryptography.HashAlgorithmName]::SHA256)
+            $fs = [IO.File]::OpenRead($job.Partial)
+            $buffer = [byte[]]::new(4194304); $read = 0L; $next = 0
+            $watch = [System.Diagnostics.Stopwatch]::StartNew()
+            while (($n = $fs.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                if ($Flags.Stop) { break }
+                $sha.AppendData($buffer, 0, $n); $read += $n
+                if ($polite -and $watch.Elapsed.TotalMinutes -gt 20) { $Native::Polite($false); $polite = $false }
+                if ($watch.ElapsedMilliseconds -ge $next) {
+                    $next += 1000
+                    $Flags.Now = "$($job.File.path)"; $Flags.Percent = [int][math]::Floor(100 * $read / [math]::Max(1L, $job.Size))
+                    if ($null -ne $Files) { $Files[$job.File.path] = @{ Have = $read; Size = $job.Size; Rate = 0.0; State = 'checking' } }
+                }
+            }
+            if ($Flags.Stop) { break }
+            $answer.Hash = [Convert]::ToHexString($sha.GetHashAndReset()).ToLowerInvariant()
+        }
+        catch { $answer.Error = "$($_.Exception.Message)" }
+        finally {
+            if ($fs) { $fs.Dispose() }; if ($sha) { $sha.Dispose() }
+            if ($polite) { $Native::Polite($false) }
+            if ($held) { $null = $Gate.Release() }
+        }
+        $Results.Enqueue($answer)
+    }
+}
+
+function New-Checks([string]$Folder, $Man) {
+    $gate = if ($Shared -and $Shared.CheckGate) { $Shared.CheckGate } else { $script:CheckGate }
+    $script:Checks = @{ Folder = $Folder; Man = $Man; Shell = $null; Handle = $null; Gate = $gate; Waiting = @{}; Bad = $false
+        Jobs = [System.Collections.Concurrent.ConcurrentQueue[object]]::new(); Results = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+        Flags = [hashtable]::Synchronized(@{ Stop = $false; NoMore = $false; Busy = $true; Now = ''; Percent = 0 }) }
+}
+
+function Start-Check($File, [string]$Partial, [string]$Dest, [long]$Size) {
+    $c = $script:Checks
+    $c.Waiting[$File.path] = $Size
+    $c.Jobs.Enqueue(@{ File = $File; Partial = $Partial; Dest = $Dest; Size = $Size })
+    if ($c.Shell) { return }
+    $native = if (Initialize-Native) { 'AiModelDownloader.Native' -as [type] } else { $null }
+    $c.Shell = [powershell]::Create()
+    $null = $c.Shell.AddScript($CheckScript.ToString()).AddArgument($c.Jobs).AddArgument($c.Results).AddArgument($c.Flags).AddArgument($c.Gate).AddArgument($(if ($Shared) { $Shared.Files } else { $null })).AddArgument($native)
+    $c.Handle = $c.Shell.BeginInvoke()
+}
+
+# Takes in what has been checked: a good file gets its real name, a bad one goes. Also called while the next file downloads.
+function Receive-Check {
+    $c = $script:Checks
+    $answer = $null
+    while ($c -and $c.Results.TryDequeue([ref]$answer)) {
+        $job = $answer.Job; $file = $job.File
+        $c.Waiting.Remove($file.path)
+        if ($answer.Error) { $c.Bad = $true; Write-Warning "$($file.path) could not be checked: $($answer.Error)"; Publish-File $file.path 0 $job.Size 0 'waiting' }
+        elseif ($answer.Hash -ne $file.sha256) {
+            $c.Bad = $true
+            Remove-Partial $job.Partial
+            Write-Warning "Checksum mismatch; deleted the bad copy of $($file.path)."
+            Publish-File $file.path 0 $job.Size 0 'waiting'
+        }
+        else {
+            Move-Item -LiteralPath $job.Partial -Destination $job.Dest -Force
+            Remove-Item -LiteralPath "$($job.Partial).aria2", "$($job.Partial).aria2__temp" -Force -ErrorAction SilentlyContinue
+            $file.done = $true
+            if (-not [long]$file.size) { $file.size = $job.Size }
+            Save-Manifest $c.Folder $c.Man
+            Publish-File $file.path $job.Size $job.Size 0 'done'
+        }
+    }
+}
+
+# Nothing left to download here: wait for the checks. The line is free for the next item meanwhile. False = paused.
+function Wait-Check {
+    $c = $script:Checks
+    $c.Flags.NoMore = $true
+    try {
+        while ($true) {
+            Receive-Check
+            if (-not $c.Waiting.Count) { return $true }
+            if ($Shared) { $Shared.Checking = $true; $c.Flags.Busy = $Shared.Others -gt 0 }
+            if (Test-Pause) { return $false }
+            if ($c.Handle.IsCompleted -and $c.Results.IsEmpty) { throw "The check stopped unexpectedly: $($c.Shell.Streams.Error | Select-Object -First 1)" }
+            if ($c.Flags.Now) { Write-Status "checking $($c.Flags.Now) $($c.Flags.Percent)%  [P] pause" $c.Flags.Percent } else { Write-Status 'Downloaded, waiting for its check  [P] pause' }
+            Start-Sleep -Milliseconds 200
+        }
+    }
+    finally { if ($Shared) { $Shared.Checking = $false } }
+}
+
+function Stop-Check {
+    $c = $script:Checks
+    $script:Checks = $null
+    if (-not $c -or -not $c.Shell) { return }
+    $c.Flags.Stop = $true
+    try { $null = $c.Shell.EndInvoke($c.Handle) } catch { Write-Verbose "Check ended: $($_.Exception.Message)" }
+    $c.Shell.Dispose()
 }
 
 # ------------------------------------------------------------ downloading a model with HuggingFaceModelDownloader ------------------------------------------------------------
@@ -2919,6 +3050,22 @@ function Lock-Folder([string]$Folder) {
     catch { return $null }
 }
 
+# Charts and maps keep their link while the file behind it is replaced, some every day. A download that stopped halfway then still
+# expects the old size and can never finish, and the two halves would not fit together. So begin that file again, as it is now.
+function Update-Replaced([string]$Folder, $Files) {
+    foreach ($f in $Files) {
+        if ($f.done) { continue }
+        try { $now = Get-WebFile $f.url $f.path } catch { Write-Verbose "Not looked up: $($_.Exception.Message)"; continue }
+        $other = ($now.size -gt 0 -and $now.size -ne [long]$f.size) -or ($now.rev -and $f.rev -and $now.rev -ne $f.rev)
+        if (-not $other) { continue }
+        Write-Host "$($f.path) was replaced by its publisher since this download began, so it starts again with the new one."
+        Assert-SafePath $f.path
+        Remove-Partial (Join-Path $Folder "$($f.path).partial")
+        $f.size = [long]$now.size; $f.sha256 = ''
+        $f | Add-Member -NotePropertyName rev -NotePropertyValue $now.rev -Force
+    }
+}
+
 # Returns 'ok', 'paused', 'failed' or 'skipped'.
 function Invoke-ModelDownload($Model) {
     Write-Host ''
@@ -2959,6 +3106,7 @@ function Invoke-ModelDownload($Model) {
     if ($unfinished) {
         Write-Host 'Resuming where it stopped.'
         $files = @($man.files)
+        if ($Model.Source -match '^file:') { Update-Replaced $folder $files }
     }
     else {
         $new = @(Get-Plan $Model)
@@ -3038,7 +3186,8 @@ function Save-Model($Model, [string]$Folder, $Old, $Files) {
     $stop = {
         param($status)
         $man.status = $status
-        $man.downloaded = [long]($man.files | Where-Object { $_.done } | Measure-Object -Property size -Sum).Sum + [long]$script:Have1
+        $checked = if ($script:Checks) { Receive-Check; [long]($script:Checks.Waiting.Values | Measure-Object -Sum).Sum } else { 0L }    # here, but the check was not over
+        $man.downloaded = [long]($man.files | Where-Object { $_.done } | Measure-Object -Property size -Sum).Sum + $checked + [long]$script:Have1
         Save-Manifest $Folder $man
         return $status
     }
@@ -3067,23 +3216,37 @@ function Save-Model($Model, [string]$Folder, $Old, $Files) {
     $total = [long]($man.files | Measure-Object -Property size -Sum).Sum
     $before = 0L
     $i = 0
-    foreach ($file in $man.files) {
-        $i++
-        if (-not $file.done) {
-            $script:Have1 = 0L
-            Publish-File $file.path 0 $file.size 0 'active'
-            if (Test-Pause) { return (& $stop 'paused') }
-            $r = Get-OneFile $file $Folder $before $total "[file $i/$($man.files.Count)]" $aria
-            if ($r -ne 'ok') { return (& $stop $r) }
-            $file.done = $true
-            if (-not [long]$file.size) { $file.size = Get-Length (Join-Path $Folder $file.path) }    # the server did not say beforehand
-            $script:Have1 = 0L
-            Save-Manifest $Folder $man
+    New-Checks $Folder $man
+    try {
+        foreach ($file in $man.files) {
+            $i++
+            if (-not $file.done) {
+                $script:Have1 = 0L
+                Publish-File $file.path 0 $file.size 0 'active'
+                if (Test-Pause) { return (& $stop 'paused') }
+                $r = Get-OneFile $file $Folder $before $total "[file $i/$($man.files.Count)]" $aria -Later
+                if ($r -eq 'check') {
+                    $script:Have1 = 0L
+                    $before += [long]$script:Checks.Waiting[$file.path]
+                    continue
+                }
+                if ($r -ne 'ok') {
+                    if ($r -eq 'failed') { Publish-File $file.path 0 $file.size 0 'waiting'; if (-not (Wait-Check)) { $r = 'paused' } }
+                    return (& $stop $r)
+                }
+                $file.done = $true
+                if (-not [long]$file.size) { $file.size = Get-Length (Join-Path $Folder $file.path) }    # the server did not say beforehand
+                $script:Have1 = 0L
+                Save-Manifest $Folder $man
+            }
+            $before += [long]$file.size
+            Publish-File $file.path $file.size $file.size 0 'done'
+            Publish-Progress $before $total 0
         }
-        $before += [long]$file.size
-        Publish-File $file.path $file.size $file.size 0 'done'
-        Publish-Progress $before $total 0
+        if (-not (Wait-Check)) { return (& $stop 'paused') }
+        if ($script:Checks.Bad) { return (& $stop 'failed') }
     }
+    finally { Stop-Check }
     if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
     $man.status = 'complete'
     $man.downloaded = $total
@@ -5023,7 +5186,7 @@ $Steps = @(
 $Faq = @(
     , @('Where do I start?', 'Tick a Core model with a green outline that fits your card, and LM Studio in the Software tab. GGUF models open in LM Studio, Ollama, KoboldCpp and llama.cpp.')
     , @('What happens if the power goes out or Windows restarts?', 'Nothing finished is lost. While downloads run, the program asks Windows to open it again after a restart, and it then carries on by itself. Windows shows its permission question first. Downloads you paused yourself stay paused.')
-    , @('Why does a finished download still say Joining, Checking or Moving?', 'Everything is fetched, and this PC is putting the pieces together, comparing the checksum or moving it to its folder. That does not hold up the next download. On a hard disk joining takes minutes, so there the program normally uses curl, which has nothing to join.')
+    , @('Why does a finished download still say Joining, Checking or Moving?', 'Everything is fetched, and this PC is putting the pieces together, comparing the checksum or moving it to its folder. That does not hold up the next download: as soon as a file starts its check, the next one starts downloading. Checks take turns, one file at a time. On a hard disk joining takes minutes, so there the program normally uses curl, which has nothing to join.')
     , @('How do I avoid downloading something twice?', 'A green tick on a card means you have it. A blue arrow means it is in the queue, an orange sign means it is half done, and a grey one means it is on a drive that is not connected or that you have another version. The box in front of a category ticks everything in it except what you have or what is waiting.')
     , @('How do I know whether it all fits on my disk?', 'Under the ticked items, and at the top of the download manager, you see for every drive how much is needed and how much is free. It turns red when there is not enough, and says how much is short. Waiting downloads that will not fit any more say so in their row. Half-finished ones count only for what is left, and what you have already does not count.')
     , @('Is my queue still there after I close the browser or the app?', 'Yes. Closing the browser changes nothing: the downloads run on in the black window. Start Web Page again brings the page back. When you close the app itself, the whole queue is kept, with its order, pauses and folders, and carries on when you open the app again. If you had paused everything, it stays paused. You can change that in Options.')
@@ -8605,7 +8768,7 @@ function New-Shared {
     [hashtable]::Synchronized(@{
             Log = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
             Status = ''; Percent = 0; Pause = $false; Ask = $null; Answer = $null; Closing = $false; Token = $env:HF_TOKEN; Result = $null; Extra = $null; Limit = $null; Others = 0; Proxy = $script:Proxy
-            Done = 0L; Total = 0L; Rate = 0.0; Tick = [DateTime]::UtcNow; Files = [hashtable]::Synchronized(@{})
+            Done = 0L; Total = 0L; Rate = 0.0; Tick = [DateTime]::UtcNow; Files = [hashtable]::Synchronized(@{}); Checking = $false; CheckGate = $script:CheckGate
         })
 }
 
@@ -8772,6 +8935,7 @@ function Start-Slot($Item) {
 # Everything is fetched, and only this PC still has work with it: joining, checking or moving. '' = still downloading.
 function Get-Finishing($Shared) {
     if ($Shared.Moving) { return 'Moving to its folder' }
+    if ($Shared.Checking) { return 'Checking' }
     if ($Shared.Total -le 0 -or $Shared.Done -lt $Shared.Total) { return '' }
     $states = @(foreach ($n in @($Shared.Files.Keys)) { "$($Shared.Files[$n].State)" })
     if (-not $states.Count -or $states -contains 'active') { return '' }
@@ -8779,8 +8943,9 @@ function Get-Finishing($Shared) {
     if ($states -contains 'checking') { return 'Checking' }
     'Finishing'
 }
-# Those do not keep others waiting. More than two at once would only fight over the drive, so from the third on they count.
-function Get-BusySlots { $f = @($script:Slots.Values | Where-Object { Get-Finishing $_.Shared }).Count; $script:Slots.Count - [math]::Min(2, $f) }
+# Those do not keep others waiting. Checks never do: they take turns by themselves. Joining and moving more than two at once
+# would only fight over the drive, so from the third on they count.
+function Get-BusySlots { $f = @(foreach ($s in $script:Slots.Values) { Get-Finishing $s.Shared }).Where({ $_ }); $c = @($f).Where({ $_ -eq 'Checking' }).Count; $script:Slots.Count - $c - [math]::Min(2, @($f).Count - $c) }
 
 $script:HoldForFolders = $false    # at the start: first the question where downloads go
 # Called several times a second: collects finished downloads and starts the next ones. True = something changed.
@@ -9651,7 +9816,7 @@ function Update-Manager {
                 $null = $row.Files.Children.Add($box)
             }
             $row.FileRows[$f.Name].Bar.Value = Get-Percent $f
-            $row.FileRows[$f.Name].Text.Text = if ($f.State -eq 'checking') { 'Checking the finished file, {0:N0}%' -f (Get-Percent $f) } elseif ($f.State -eq 'joining') { ('Downloaded. Joining the pieces into one file, {0:N0}%   {1}   Pausing starts this step again.' -f (Get-Percent $f), (Format-Left $f.Left)) } else { Get-ViewText $f }
+            $row.FileRows[$f.Name].Text.Text = if ($f.State -eq 'checking' -and -not $f.Done) { 'Downloaded, waiting for its check' } elseif ($f.State -eq 'checking') { 'Checking the finished file, {0:N0}%' -f (Get-Percent $f) } elseif ($f.State -eq 'joining') { ('Downloaded. Joining the pieces into one file, {0:N0}%   {1}   Pausing starts this step again.' -f (Get-Percent $f), (Format-Left $f.Left)) } else { Get-ViewText $f }
         }
     }
 }

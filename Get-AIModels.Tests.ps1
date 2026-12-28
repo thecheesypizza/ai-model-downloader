@@ -175,9 +175,67 @@ Describe 'one file' {
         Get-OneFile (New-File 'a.bin' 11 $sha) $folder 0 11 '[1/1]' $null | Should -Be 'ok'
         Should -Invoke Invoke-Curl -Times 1 -Exactly
     }
+    It 'checks a whole file that nobody noted as checked, without fetching it again' {
+        [IO.File]::WriteAllText((Join-Path $folder 'a.bin'), 'hello world'); [IO.File]::WriteAllText((Join-Path $folder 'a.bin.partial'), '<metalink/>'); [IO.File]::WriteAllText((Join-Path $folder 'a.bin.partial.by-aria2'), 'aria2'); [IO.File]::WriteAllText((Join-Path $folder 'a.bin.aria2__temp'), 'x')
+        Get-OneFile (New-File 'a.bin' 11 $sha) $folder 0 11 '[1/1]' 'aria2c' | Should -Be 'ok'
+        Should -Invoke Invoke-Curl -Times 0 -Exactly; Should -Invoke Invoke-Aria -Times 0 -Exactly
+        @(Get-ChildItem $folder -Force).Name | Should -Be 'a.bin'
+        [IO.File]::WriteAllText((Join-Path $folder 'a.bin'), 'hello wOrld')
+        Get-OneFile (New-File 'a.bin' 11 $sha) $folder 0 11 '[1/1]' $null | Should -Be 'failed'; Join-Path $folder 'a.bin' | Should -Not -Exist
+    }
+    It 'keeps an older version, but not a piece that aria2 left' {
+        [IO.File]::WriteAllText((Join-Path $folder 'a.bin'), 'older'); $null = Get-OneFile (New-File 'a.bin' 11 $sha) $folder 0 11 '[1/1]' $null; Join-Path $folder 'a.bin.old' | Should -Exist
+        [IO.File]::WriteAllText((Join-Path $folder 'b.bin'), 'piece'); [IO.File]::WriteAllText((Join-Path $folder 'b.bin.aria2__temp'), 'x'); Get-OneFile (New-File 'b.bin' 11 $sha) $folder 0 11 '[1/1]' $null | Should -Be 'ok'
+        Join-Path $folder 'b.bin.old' | Should -Not -Exist; Join-Path $folder 'b.bin.aria2__temp' | Should -Not -Exist
+    }
     It 'refuses a web page where a file was expected' {
         Mock Invoke-Curl { [IO.File]::WriteAllText($Partial, '<!DOCTYPE html><html></html>'); [pscustomobject]@{ Paused = $false; Ok = $true; Have = 28 } }
         Get-OneFile (New-File 'a.bin' 0) $folder 0 0 '[1/1]' $null | Should -Be 'failed'
+    }
+}
+
+Describe 'checking while the next one downloads' {
+    BeforeAll { $sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes('hello world'))).ToLower() }
+    BeforeEach {
+        $script:PauseHit = $false; $script:CheckLaterFrom = 1; $script:Downloader = 'curl'; $script:order = [System.Collections.Generic.List[string]]::new()
+        $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('n')); $null = New-Item -ItemType Directory $folder
+        $model = [pscustomobject]@{ No = 1; Name = 'thing'; Source = 'file:https://example.org/a'; GB = '1'; License = 'x' }
+        Mock Test-PauseKey { $false }; Mock Write-Host { }; Mock Write-Warning { }; Mock Save-About { }
+        Mock Invoke-Curl { $script:order.Add("fetch $($File.path), done before: $(@($script:Checks.Man.files | Where-Object done).Count)"); [IO.File]::WriteAllText($Partial, 'hello world'); [pscustomobject]@{ Paused = $false; Ok = $true; Have = 11 } }
+    }
+    AfterEach { $script:CheckLaterFrom = 64MB; if ($script:CheckGate.CurrentCount -eq 0) { $null = $script:CheckGate.Release() } }
+    It 'fetches the next file while the check of the one before still waits, and finishes only after all checks' {
+        $null = $script:CheckGate.Wait(0)    # another item is being checked, so these have to wait
+        Mock Write-Status { if ($Text -like 'Downloaded, waiting*' -and $script:CheckGate.CurrentCount -eq 0) { $script:order.Add("waiting, $(@(Get-ChildItem $folder -Filter *.partial).Count) not in place, $((Read-Manifest $folder).status)"); $null = $script:CheckGate.Release() } }
+        Save-Model $model $folder $null @((New-File 'a.bin' 11 $sha), (New-File 'b.bin' 11 $sha)) | Should -Be 'ok'
+        $script:order[0..2] | Should -Be 'fetch a.bin, done before: 0', 'fetch b.bin, done before: 0', 'waiting, 2 not in place, downloading'
+        $man = Read-Manifest $folder; $man.status | Should -Be 'complete'; @($man.files | Where-Object done).Count | Should -Be 2; @(Get-ChildItem $folder -Filter *.bin).Count | Should -Be 2; $script:Checks | Should -BeNullOrEmpty
+    }
+    It 'fails when a check fails, keeps the good file and deletes the bad one' {
+        Save-Model $model $folder $null @((New-File 'a.bin' 11 ('0' * 64)), (New-File 'b.bin' 11 $sha)) | Should -Be 'failed'
+        Join-Path $folder 'b.bin' | Should -Exist; Join-Path $folder 'a.bin' | Should -Not -Exist; Join-Path $folder 'a.bin.partial' | Should -Not -Exist
+        $man = Read-Manifest $folder; $man.status | Should -Be 'failed'; @($man.files | Where-Object done).path | Should -Be 'b.bin'; $man.downloaded | Should -Be 11
+    }
+    It 'can be paused during the check and goes on from the whole file' {
+        $null = $script:CheckGate.Wait(0); Mock Write-Status { $script:PauseHit = $true }
+        Save-Model $model $folder $null @(New-File 'a.bin' 11 $sha) | Should -Be 'paused'
+        $man = Read-Manifest $folder; $man.status | Should -Be 'paused'; $man.downloaded | Should -Be 11; Join-Path $folder 'a.bin.partial' | Should -Exist
+        $script:PauseHit = $false; $null = $script:CheckGate.Release(); Mock Write-Status { }
+        Save-Model $model $folder $man @($man.files) | Should -Be 'ok'; Should -Invoke Invoke-Curl -Times 1 -Exactly
+        $script:CheckGate.CurrentCount | Should -Be 1
+    }
+    It 'starts a chart again when its publisher replaced it halfway, and only then' {
+        $f = [pscustomobject]@{ path = 'TX.zip'; size = 5L; sha256 = ''; url = 'https://example.org/TX.zip'; done = $false; rev = 'Wed' }; $part = Join-Path $folder 'TX.zip.partial'; [IO.File]::WriteAllText($part, 'hel')
+        Mock Get-WebFile { [pscustomobject]@{ size = 5L; rev = 'Wed' } }; Update-Replaced $folder @($f); $part | Should -Exist
+        Mock Get-WebFile { throw 'offline' }; Update-Replaced $folder @($f); $part | Should -Exist; $f.size | Should -Be 5
+        Mock Get-WebFile { [pscustomobject]@{ size = 11L; rev = 'Sat' } }; Update-Replaced $folder @($f); $part | Should -Not -Exist; $f.size | Should -Be 11; $f.rev | Should -Be 'Sat'
+        [IO.File]::WriteAllText($part, 'hel'); Mock Get-WebFile { [pscustomobject]@{ size = 11L; rev = 'Sun' } }; Update-Replaced $folder @($f); $part | Should -Not -Exist
+        $f.done = $true; Update-Replaced $folder @($f); $f.rev | Should -Be 'Sun'
+    }
+    It 'asks for the plain file, never for a list of mirrors' {
+        Mock Test-SlowDrive { $false }; Mock Get-EngineProxy { '' }; Mock Invoke-Watched { $script:seen = @{ In = $InputLines; Args = $Arguments }; [pscustomobject]@{ Paused = $false; Code = 0; Tail = @() } }
+        $null = Invoke-Aria (New-File 'a.bin' 3) (Join-Path $folder 'q.partial') 0 3 '[1/1]' 'aria2c'
+        $script:seen.In | Should -Contain '  header=Accept: */*'; $script:seen.Args | Should -Contain '--follow-metalink=false'
     }
 }
 
@@ -874,6 +932,10 @@ Describe 'joining, checking and moving' {
         $script:s.Files['b'] = @{ State = 'checking' }; $script:s.Done = 4; Get-Finishing $script:s | Should -Be ''
         $script:s.Moving = $true; Get-Finishing $script:s | Should -Not -Be ''
         Get-Finishing (New-Shared) | Should -Be ''
+    }
+    It 'never keeps the line waiting for a check, however many there are' {
+        $script:s.Files['b'] = @{ State = 'checking' }; $script:Slots = @{ a = @{ Shared = $script:s }; b = @{ Shared = $script:s }; c = @{ Shared = $script:s }; d = @{ Shared = New-Shared } }; Get-BusySlots | Should -Be 1
+        $w = New-Shared; $w.Total = 10; $w.Done = 3; $w.Checking = $true; Get-Finishing $w | Should -Be 'Checking'
     }
     It 'gives the slot away, but never for more than two at once' {
         $script:Slots = @{ a = @{ Shared = $script:s } }; Get-BusySlots | Should -Be 0
