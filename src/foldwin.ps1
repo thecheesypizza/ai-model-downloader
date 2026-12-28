@@ -112,7 +112,8 @@ function Invoke-RowMenu($Tag) {
         if ($op -eq 'open') { $f = Find-ModelFolder $name; if (-not $f) { Show-Message 'Nothing is there yet.' } else { Invoke-Item -LiteralPath $f }; return }
         if ($op -eq 'group') { Add-Log (Invoke-QueueGroup $value @($name) ''); Update-Manager; return }
         if ($op -eq 'tick') { if (-not $script:Ticked.Remove($name)) { $null = $script:Ticked.Add($name) }; Update-Group; return }
-        if ($op -in 'pause', 'play', 'remove') { Invoke-QueueAction $op $name; Update-Manager; return }
+        if ($op -eq 'remove') { Invoke-Remove @($name) $false; Update-Manager; return }
+        if ($op -in 'pause', 'play') { Invoke-QueueAction $op $name; Update-Manager; return }
         if ($op -eq 'pick') { $item = Get-QueueItem $name; $value = Select-FolderBox "Destination of $name" $(if ($item -and $item.Dest) { $item.Dest } else { $script:Root }); if (-not $value) { return } }
         Add-Log "$name`: $(Set-ItemDest $name $value)"
         Update-Manager

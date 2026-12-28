@@ -140,9 +140,9 @@ function Get-Estimate([string]$Name) {
 }
 
 function Get-PeekView($View) {
-    $wait = @($View | Where-Object { $_.State -in 'next', 'waiting', 'paused', 'failed' }); $known = @($wait | Where-Object { $_.Est -gt 0 })
-    $sum = 0.0; foreach ($v in $known) { $sum += [math]::Max(0.0, [double]($v.Total - $v.Done)) / $v.Est }
-    @{ all = $script:PeekAll; done = $script:PeekDone; known = $known.Count; waiting = $wait.Count; seconds = $sum; sizeDown = [bool]$script:SizeDown }
+    $wait = 0; $known = 0; $sum = 0.0
+    foreach ($v in $View) { if ($v.State -in 'next', 'waiting', 'paused', 'failed') { $wait++; if ($v.Est -gt 0) { $known++; $sum += [math]::Max(0.0, [double]($v.Total - $v.Done)) / $v.Est } } }
+    @{ all = $script:PeekAll; done = $script:PeekDone; known = $known; waiting = $wait; seconds = $sum; sizeDown = [bool]$script:SizeDown }
 }
 function Get-PeekText($P) {
     if (-not $P.known) { return '' }

@@ -36,7 +36,7 @@ function Set-Ticked([string]$Which) {
     if ($Which -in 'paused', 'failed' -and -not $script:Ticked.Count) { Add-Log "Nothing is $(if ($Which -eq 'paused') { 'paused' } else { 'stopped after errors' })." }
     Update-Group
 }
-function Invoke-GroupButton([string]$What) { Invoke-ManagerTool { Invoke-QueueGroup $What @($script:Ticked) '' } }
+function Invoke-GroupButton([string]$What) { if ($What -eq 'remove') { Invoke-ManagerTool { Invoke-Remove @($script:Ticked) $true }; Update-Manager; return }; Invoke-ManagerTool { Invoke-QueueGroup $What @($script:Ticked) '' } }
 
 function Start-RowDrag($Grip) {
     $name = "$($Grip.Tag)"

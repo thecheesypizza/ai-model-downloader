@@ -63,7 +63,7 @@ function Get-ListMenu {
         $m = $ByNo[[int]$at.Card.Tag]
         New-MenuItem "$(if ($at.Card.IsChecked) { 'Deselect' } else { 'Select' }) $($m.Name)" { param($c) $c.IsChecked = -not $c.IsChecked; Update-Count } $at.Card
         New-MenuItem 'Download just this one' { param($m) $null = Start-Chosen @($m) } $m
-        New-MenuItem 'Show its details' { param($m) Show-Message (Get-CardTip $m) } $m
+        New-MenuItem 'Show its details' { param($m) Show-Message "$(Get-CardTip $m)`n`n$(Get-AboutText (Get-AboutView $m))" } $m
         New-MenuItem 'Open its page' { param($m) Open-Page (Get-Link $m) } $m
     }
     if ($at.Group) {
@@ -88,4 +88,6 @@ function Get-ManagerMenu {
     }
     New-MenuItem "Select all ($all)" { Set-Ticked 'all' } '' ([bool]$all)
     New-MenuItem "Deselect all$(if ($n) { " ($n)" })" { Set-Ticked 'none' } '' ([bool]$n)
+    [System.Windows.Controls.Separator]::new()
+    New-MenuItem 'Temporary files...' { Show-Temp }
 }
