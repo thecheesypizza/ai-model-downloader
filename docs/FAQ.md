@@ -181,6 +181,13 @@ Only its place in the queue. Files that are already there stay in the download f
 </details>
 
 <details>
+<summary><b>How do I change the order of the queue, or pause several at once?</b></summary>
+
+Open the download manager (Q) and drag a waiting download by the three lines next to its name. That also works while others are downloading; those carry on. Tick several, or use Select all, paused or failed, and you can pause, resume, remove or move them together. Dragging one that is ticked moves all that are ticked.
+
+</details>
+
+<details>
 <summary><b>Can I see the separate files of a download?</b></summary>
 
 Yes. Press Show files under an item in the download manager, or Show all files (F) for all of them. You see the name, size and state of each file. For something that has not started yet they are looked up at its source.
