@@ -3050,6 +3050,22 @@ function Lock-Folder([string]$Folder) {
     catch { return $null }
 }
 
+# Charts and maps keep their link while the file behind it is replaced, some every day. A download that stopped halfway then still
+# expects the old size and can never finish, and the two halves would not fit together. So begin that file again, as it is now.
+function Update-Replaced([string]$Folder, $Files) {
+    foreach ($f in $Files) {
+        if ($f.done) { continue }
+        try { $now = Get-WebFile $f.url $f.path } catch { Write-Verbose "Not looked up: $($_.Exception.Message)"; continue }
+        $other = ($now.size -gt 0 -and $now.size -ne [long]$f.size) -or ($now.rev -and $f.rev -and $now.rev -ne $f.rev)
+        if (-not $other) { continue }
+        Write-Host "$($f.path) was replaced by its publisher since this download began, so it starts again with the new one."
+        Assert-SafePath $f.path
+        Remove-Partial (Join-Path $Folder "$($f.path).partial")
+        $f.size = [long]$now.size; $f.sha256 = ''
+        $f | Add-Member -NotePropertyName rev -NotePropertyValue $now.rev -Force
+    }
+}
+
 # Returns 'ok', 'paused', 'failed' or 'skipped'.
 function Invoke-ModelDownload($Model) {
     Write-Host ''
@@ -3090,6 +3106,7 @@ function Invoke-ModelDownload($Model) {
     if ($unfinished) {
         Write-Host 'Resuming where it stopped.'
         $files = @($man.files)
+        if ($Model.Source -match '^file:') { Update-Replaced $folder $files }
     }
     else {
         $new = @(Get-Plan $Model)

@@ -224,6 +224,14 @@ Describe 'checking while the next one downloads' {
         Save-Model $model $folder $man @($man.files) | Should -Be 'ok'; Should -Invoke Invoke-Curl -Times 1 -Exactly
         $script:CheckGate.CurrentCount | Should -Be 1
     }
+    It 'starts a chart again when its publisher replaced it halfway, and only then' {
+        $f = [pscustomobject]@{ path = 'TX.zip'; size = 5L; sha256 = ''; url = 'https://example.org/TX.zip'; done = $false; rev = 'Wed' }; $part = Join-Path $folder 'TX.zip.partial'; [IO.File]::WriteAllText($part, 'hel')
+        Mock Get-WebFile { [pscustomobject]@{ size = 5L; rev = 'Wed' } }; Update-Replaced $folder @($f); $part | Should -Exist
+        Mock Get-WebFile { throw 'offline' }; Update-Replaced $folder @($f); $part | Should -Exist; $f.size | Should -Be 5
+        Mock Get-WebFile { [pscustomobject]@{ size = 11L; rev = 'Sat' } }; Update-Replaced $folder @($f); $part | Should -Not -Exist; $f.size | Should -Be 11; $f.rev | Should -Be 'Sat'
+        [IO.File]::WriteAllText($part, 'hel'); Mock Get-WebFile { [pscustomobject]@{ size = 11L; rev = 'Sun' } }; Update-Replaced $folder @($f); $part | Should -Not -Exist
+        $f.done = $true; Update-Replaced $folder @($f); $f.rev | Should -Be 'Sun'
+    }
     It 'asks for the plain file, never for a list of mirrors' {
         Mock Test-SlowDrive { $false }; Mock Get-EngineProxy { '' }; Mock Invoke-Watched { $script:seen = @{ In = $InputLines; Args = $Arguments }; [pscustomobject]@{ Paused = $false; Code = 0; Tail = @() } }
         $null = Invoke-Aria (New-File 'a.bin' 3) (Join-Path $folder 'q.partial') 0 3 '[1/1]' 'aria2c'
