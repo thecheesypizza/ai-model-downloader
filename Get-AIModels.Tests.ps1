@@ -616,6 +616,13 @@ Describe 'order of the queue and groups' {
         Move-QueueItem @('E') '' | Should -Be 0; Move-QueueItem @('A') 'E' | Should -Be 1; & $order | Should -Be 'ADCFB'
         { Move-QueueItem @('A') 'gone' } | Should -Throw; $script:Items.Count | Should -Be 6
     }
+    It 'moves one place up or down and to the end, each keeping its distance' {
+        & $run E; Invoke-QueueGroup 'up' @('C', 'F') | Should -Be '2 moved.'; & $order | Should -Be 'ACBFD'
+        Invoke-QueueGroup 'up' @('A', 'C') | Should -BeLike '*further up.'; & $order | Should -Be 'ACBFD'
+        $null = Invoke-QueueGroup 'down' @('A', 'C'); & $order | Should -Be 'BACFD'; $null = Invoke-QueueGroup 'down' @('F', 'D', 'B'); & $order | Should -Be 'ABCFD'
+        $null = Invoke-QueueGroup 'end' @('A', 'C'); & $order | Should -Be 'BFDAC'; $null = Invoke-QueueGroup 'down' @('E'); & $order | Should -Be 'BFDAC'; $script:Items.Count | Should -Be 6
+        Invoke-WebAction ([pscustomobject]@{ op = 'group'; value = 'up'; names = @('C') }) | Should -Be '1 moved.'; & $order | Should -Be 'BFDCA'
+    }
     It 'pauses, continues and removes a group, and saves once' {
         & $run A; Invoke-QueueGroup 'pause' @('A', 'C', 'E', 'gone') | Should -Be '3 paused.'; Should -Invoke Save-Queue -Times 1 -Exactly
         $script:Slots.A.Shared.Pause | Should -BeTrue; (Get-QueueItem 'C').State | Should -Be 'paused'; (Get-QueueItem 'B').State | Should -Be 'waiting'

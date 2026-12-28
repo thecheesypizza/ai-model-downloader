@@ -88,6 +88,7 @@ function Add-RowMenu($Box, [string]$Name) {
 }
 function Get-RowMenu([string]$Name) {
     $item = Get-QueueItem $Name
+    if ($item -and $script:Ticked.Count -gt 1 -and $script:Ticked.Contains($Name)) { return (Get-ManagerMenu) }    # one of several that are ticked: for all of them
     $make = { param($text, $op, $value = '') $i = [System.Windows.Controls.MenuItem]::new(); $i.Header = $text -replace '_', '__'; $i.Tag = @($op, $Name, $value); $i.Add_Click({ Invoke-RowMenu $this.Tag }); $i }
     & $make $(if ($item) { 'Change destination...' } else { 'Move to another folder...' }) 'pick'
     foreach ($r in Get-Roots) { $i = & $make "$(if ($item) { 'Send to' } else { 'Move to' }) $r" 'dest' $r; if ($item -and (Test-Same "$($item.Dest)" $r)) { $i.IsChecked = $true }; $i }
@@ -97,15 +98,21 @@ function Get-RowMenu([string]$Name) {
     if ($item) {
         $on = $item.State -in 'active', 'waiting'
         & $make $(if ($on) { 'Pause' } else { 'Continue' }) $(if ($on) { 'pause' } else { 'play' })
-        & $make 'Move to the front' 'top'
+        foreach ($k in 'up', 'down', 'top', 'end') { & $make ($GroupWords[$k] -replace ' selected') 'group' $k }
         & $make 'Remove from here' 'remove'
+        [System.Windows.Controls.Separator]::new()
+        & $make $(if ($script:Ticked.Contains($Name)) { 'Deselect this one' } else { 'Select this one' }) 'tick'
+        New-MenuItem "Select all ($($script:Items.Count))" { Set-Ticked 'all' }
+        New-MenuItem 'Deselect all' { Set-Ticked 'none' } '' ([bool]$script:Ticked.Count)
     }
 }
 function Invoke-RowMenu($Tag) {
     $op, $name, $value = $Tag
     try {
         if ($op -eq 'open') { $f = Find-ModelFolder $name; if (-not $f) { Show-Message 'Nothing is there yet.' } else { Invoke-Item -LiteralPath $f }; return }
-        if ($op -in 'pause', 'play', 'top', 'remove') { Invoke-QueueAction $op $name; Update-Manager; return }
+        if ($op -eq 'group') { Add-Log (Invoke-QueueGroup $value @($name) ''); Update-Manager; return }
+        if ($op -eq 'tick') { if (-not $script:Ticked.Remove($name)) { $null = $script:Ticked.Add($name) }; Update-Group; return }
+        if ($op -in 'pause', 'play', 'remove') { Invoke-QueueAction $op $name; Update-Manager; return }
         if ($op -eq 'pick') { $item = Get-QueueItem $name; $value = Select-FolderBox "Destination of $name" $(if ($item -and $item.Dest) { $item.Dest } else { $script:Root }); if (-not $value) { return } }
         Add-Log "$name`: $(Set-ItemDest $name $value)"
         Update-Manager
