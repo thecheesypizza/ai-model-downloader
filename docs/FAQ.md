@@ -148,7 +148,7 @@ Nothing finished is lost. While downloads run, the program asks Windows to open 
 <details>
 <summary><b>Why does a finished download still say Joining, Checking or Moving?</b></summary>
 
-Everything is fetched, and this PC is putting the pieces together, comparing the checksum or moving it to its folder. That does not hold up the next download. On a hard disk joining takes minutes, so there the program normally uses curl, which has nothing to join.
+Everything is fetched, and this PC is putting the pieces together, comparing the checksum or moving it to its folder. That does not hold up the next download: as soon as a file starts its check, the next one starts downloading. Checks take turns, one file at a time. On a hard disk joining takes minutes, so there the program normally uses curl, which has nothing to join.
 
 </details>
 
