@@ -262,6 +262,13 @@ You choose that each time the app opens: one folder for completed downloads, and
 </details>
 
 <details>
+<summary><b>What can I do with a right click?</b></summary>
+
+Right click anywhere, or hold your finger there on a phone. In the list you can select everything in the open categories, deselect all and download what is selected. On an item you can also select or download just that one, take its whole category, or see its details. In the download manager you can pause, resume, remove or move what is selected: up, down, to the front or to the back.
+
+</details>
+
+<details>
 <summary><b>Can one download go somewhere else?</b></summary>
 
 Yes. Right click it in the download manager and choose a destination. That works while it waits, runs or is paused, and moves it if it is finished. Nothing is downloaded twice. A new folder is remembered under Drives and second copies.

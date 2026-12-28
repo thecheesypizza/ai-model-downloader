@@ -5160,7 +5160,7 @@ $Shortcuts = @(
     , @('T', 'Refresh the trending list')
     , @('1 2 3 4', 'Models, Trending, Knowledge, Software')
     , @('/ or Ctrl+F', 'Search (on a Mac: / or Cmd+K)')
-    , @('A', 'Tick everything that is showing, except what you have already')
+    , @('A', 'Tick everything in the open categories, except what you have already')
     , @('C', 'Clear all ticks')
     , @('G', 'Read my graphics card, processor, memory and drives')
     , @('M', 'Verify a file against an MD5 / SHA checksum')
@@ -5218,6 +5218,7 @@ $Faq = @(
     , @('How does the list stay up to date?', 'It refreshes by itself every 12 hours: it looks through every category for popular models that are not in the list yet, and fetches the trending list, likes, downloads and scores again. While the app is closed a Windows task named AI Model Downloader - refresh list does it, as you and without administrator rights. New entries are under Just added on the web page for two weeks. Choose another time or Never under Refresh by itself; Never also removes the task. Hugging Face has no written reviews, so the score comes from likes and downloads.')
     , @('How do I plan a big archive?', 'Press Archive tools (K) and pick a ready-made setup, or set the planner yourself. Make a plan only shows a list. Tick these in the list lets you look through it first; Download the whole plan starts it. The plan never goes over the size you give it. Without a size it uses the free room on your drives.')
     , @('Where do my downloads go?', 'You choose that each time the app opens: one folder for completed downloads, and if you like another one for unfinished files. With a separate folder, a download moves to its final place when it is complete and checked. Take away the tick at Ask me every time to stop the question; Change Folder brings it back.')
+    , @('What can I do with a right click?', 'Right click anywhere, or hold your finger there on a phone. In the list you can select everything in the open categories, deselect all and download what is selected. On an item you can also select or download just that one, take its whole category, or see its details. In the download manager you can pause, resume, remove or move what is selected: up, down, to the front or to the back.')
     , @('Can one download go somewhere else?', 'Yes. Right click it in the download manager and choose a destination. That works while it waits, runs or is paused, and moves it if it is finished. Nothing is downloaded twice. A new folder is remembered under Drives and second copies.')
     , @('How do I organize my downloads into folders?', 'Press Organize into folders (B). You see the plan first: Models, Software and Knowledge, and in each the sections of this list. Press Organize to do it. Folders are only moved on their own drive, so it takes seconds and needs no extra space. What is still downloading, waiting or unfinished is never moved, and neither is anything in the folder for unfinished downloads. The same goes for a folder you added files to, unless you tick the box for it. Put everything back undoes it.')
     , @('Do my programs still find a model after organizing?', 'What you sent to LM Studio or Ollama keeps working. If you pointed another program, a shortcut or a script at a file in the download folder, give it the new place, or press Put everything back.')
@@ -6490,6 +6491,7 @@ function Show-Manager([bool]$On = $true) {
         $script:ManagerUI.SizeButton.Add_Click({ Invoke-ManagerTool { Set-QueueOrder 'size' } })
         $script:ManagerUI.FastButton.Add_Click({ Invoke-ManagerTool { Set-QueueOrder 'fast' } })
         $script:ManagerUI.FilesButton.Add_Click({ Switch-Parts })
+        Add-WindowMenu $script:Manager { Get-ManagerMenu }
         $script:ManagerUI.TickAll.Add_Click({ Set-Ticked 'all' }); $script:ManagerUI.TickNone.Add_Click({ Set-Ticked 'none' })
         $script:ManagerUI.TickPaused.Add_Click({ Set-Ticked 'paused' }); $script:ManagerUI.TickFailed.Add_Click({ Set-Ticked 'failed' })
         $script:ManagerUI.GroupPause.Add_Click({ Invoke-GroupButton 'pause' }); $script:ManagerUI.GroupPlay.Add_Click({ Invoke-GroupButton 'play' })
@@ -7158,23 +7160,12 @@ function Show-Window {
     $script:UI.CollapseButton.Add_Click({ foreach ($g in $script:Groups) { Set-GroupOpen $g.Header $false } })
     $script:UI.ExpandButton.Add_Click({ foreach ($g in $script:Groups) { Set-GroupOpen $g.Header $true } })
     $script:UI.ClearButton.Add_Click({ foreach ($card in $script:Cards) { $card.IsChecked = $false } })
+    Add-WindowMenu $script:Window { Get-ListMenu }
 
     $script:UI.DownloadButton.Add_Click({
             $chosen = @(Get-CheckedModels)
             if (-not $chosen.Count) { Show-Message 'Tick at least one box first.'; return }
-            $gb = 0.0
-            foreach ($m in $chosen) { if ($m.GB -ne '-') { $gb += [double]$m.GB } }
-            $free = Get-FreeBytes $script:Root
-            $text = "Download $($chosen.Count) item(s), about $([math]::Round($gb, 1)) GB of models, to:`n$($script:Root)"
-            if ($null -ne $free) {
-                $text += "`n`nFree space: $(Format-Size $free)"
-                if ($gb * 1e9 -gt $free) { $text += "`nThat is not enough for everything you ticked." }
-            }
-            if (Confirm-Message $text) {
-                $null = Add-Downloads @($chosen | ForEach-Object { $_.Name })
-                foreach ($card in $script:Cards) { if ($card.IsChecked) { $card.IsChecked = $false } }
-                Show-ManagerAfter
-            }
+            $null = Start-Chosen $chosen
         })
     $script:UI.ResumeButton.Add_Click({ if (Resume-All) { Show-ManagerAfter } else { Show-Message 'Nothing to resume.' } })
     $script:UI.PauseButton.Add_Click({ Switch-Going })
@@ -7304,7 +7295,7 @@ function Show-Window {
                     { $_ -in 'D2', 'NumPad2' } { $script:UI.TabTrending.IsChecked = $true }
                     { $_ -in 'D3', 'NumPad3' } { $script:UI.TabKnowledge.IsChecked = $true }
                     { $_ -in 'D4', 'NumPad4' } { $script:UI.TabSoftware.IsChecked = $true }
-                    'A' { Update-Queued; $script:Bulk = $true; try { foreach ($card in $script:Cards) { if ($card.IsVisible -and -not (Test-Owned $ByNo[[int]$card.Tag].Name)) { $card.IsChecked = $true } } } finally { $script:Bulk = $false }; Update-Count }
+                    'A' { Select-OpenCards }
                     'C' { Invoke-Button 'ClearButton' }
                     'M' { Invoke-Button 'SumButton' }
                     'K' { Invoke-Button 'ArchiveButton' }
